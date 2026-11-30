@@ -71,6 +71,15 @@ if (!electron && !args.includes('--no-build')) {
   }
 }
 
+if (cef && !process.env.KITCHEN_SMOKE_BINARY && process.platform !== 'darwin') {
+  // Chromium's runtime files belong next to the executable. The cef-dll-sys
+  // build script copies them, but into the wrong directory with the build
+  // layout of newer Cargo versions: see scripts/fetch-cef.mjs.
+  const { stageCefRuntime } = await import('../../../scripts/fetch-cef.mjs')
+  const copied = stageCefRuntime(path.dirname(binaryPath()))
+  if (copied) console.log(`Copied ${copied} CEF runtime file(s) next to the executable`)
+}
+
 const started = Date.now()
 const elapsed = () => `${((Date.now() - started) / 1000).toFixed(1)}s`.padStart(7)
 const report = new Promise((resolve) => {
@@ -136,7 +145,20 @@ const timeout = setTimeout(() => {
   process.exit(2)
 }, 1_200_000) // well after the kitchen sink's own 900 s limit (src/main.js), which names the check
 
+// An app that dies before it reports (a missing library, a crash at startup)
+// ends the run at once instead of after the timeout.
+let reported = false
+app.on('exit', (code, signal) => {
+  if (reported) return
+  setTimeout(() => {
+    if (reported) return
+    console.error(`The kitchen sink exited (${signal ?? code}) without a report`)
+    process.exit(2)
+  }, 2000)
+})
+
 const data = await report
+reported = true
 clearTimeout(timeout)
 setTimeout(() => app.kill(), 2000).unref()
 

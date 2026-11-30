@@ -183,3 +183,31 @@ describe('capturePage on CEF', async () => {
     expect(pngWidth(new Uint8Array(40))).toBe(0)
   })
 })
+
+describe('scripts/fetch-cef.mjs --stage', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+  const { stageCefRuntime } = await import(path.join(repo, 'scripts/fetch-cef.mjs'))
+
+  it('copies the runtime files and locales next to the executable, once', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cef-stage-'))
+    const from = path.join(root, 'cef')
+    const to = path.join(root, 'target/debug')
+    for (const dir of ['locales', 'include', 'cmake']) fs.mkdirSync(path.join(from, dir), { recursive: true })
+    for (const file of ['libcef.so', 'icudtl.dat', 'resources.pak', 'CMakeLists.txt', 'archive.json', 'locales/en-US.pak', 'include/cef.h']) {
+      fs.writeFileSync(path.join(from, file), file)
+    }
+    try {
+      expect(stageCefRuntime(to, from)).toBe(4)
+      expect(fs.readdirSync(to).sort()).toEqual(['icudtl.dat', 'libcef.so', 'locales', 'resources.pak'])
+      expect(fs.readdirSync(path.join(to, 'locales'))).toEqual(['en-US.pak'])
+      expect(stageCefRuntime(to, from)).toBe(0)
+      expect(() => stageCefRuntime(to, path.join(root, 'missing'))).toThrow(/fetch-cef/)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

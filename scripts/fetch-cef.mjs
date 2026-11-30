@@ -12,6 +12,9 @@
 //   node scripts/fetch-cef.mjs            # the host platform; the version of ./src-tauri/Cargo.lock,
 //                                         # ./Cargo.lock or --lock <file>
 //   node scripts/fetch-cef.mjs --print    # only print the directory to use as CEF_PATH
+//   node scripts/fetch-cef.mjs --stage target/debug
+//                                         # copy the runtime files (libcef.so, *.pak, locales/, …)
+//                                         # next to an unbundled executable, if they are not there
 //
 // Then build with CEF_PATH set (see docs/CEF.md).
 
@@ -64,6 +67,43 @@ export function findArchive(index, platform, version) {
   return file
 }
 
+/** Where the binaries of the locked version are (or go) under $CEF_PATH. */
+export function cefDirectory(lockfile = findLockfile(), env = process.env) {
+  const cefPath = env.CEF_PATH || path.join(os.homedir(), '.local', 'share', 'cef')
+  return { cefPath, version: lockedCefVersion(lockfile), dir: path.join(cefPath, lockedCefVersion(lockfile), hostPlatform()[1]) }
+}
+
+/** What the wrapper library is built from, not needed at run time. */
+const BUILD_ONLY = new Set(['CMakeLists.txt', 'CREDITS.html', 'archive.json'])
+
+/**
+ * Copy CEF's runtime files next to an unbundled executable (Linux, Windows):
+ * the files of the distribution's directory and its `locales/`. The cef-dll-sys
+ * build script does this itself, but it derives Cargo's target directory from
+ * its OUT_DIR, and with the build directory layout of newer Cargo versions the
+ * files land in `target/<profile>/build/` instead. Returns the number of files
+ * copied (0 when they are already there).
+ */
+export function stageCefRuntime(executableDir, from = cefDirectory().dir) {
+  if (!fs.existsSync(from)) throw new Error(`no CEF binaries in ${from}: run scripts/fetch-cef.mjs first`)
+  let copied = 0
+  const copy = (source, target) => {
+    const size = fs.statSync(source).size
+    if (fs.existsSync(target) && fs.statSync(target).size === size) return
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_FICLONE)
+    copied++
+  }
+  fs.mkdirSync(path.join(executableDir, 'locales'), { recursive: true })
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    if (entry.isFile() && !BUILD_ONLY.has(entry.name)) copy(path.join(from, entry.name), path.join(executableDir, entry.name))
+  }
+  const locales = path.join(from, 'locales')
+  if (fs.existsSync(locales)) {
+    for (const name of fs.readdirSync(locales)) copy(path.join(locales, name), path.join(executableDir, 'locales', name))
+  }
+  return copied
+}
+
 function main() {
   const version = lockedCefVersion()
   const [platform, dirName] = hostPlatform()
@@ -71,6 +111,11 @@ function main() {
   const location = path.join(cefPath, version)
   const target = path.join(location, dirName)
   if (process.argv.includes('--print')) return console.log(cefPath)
+  const stage = process.argv.indexOf('--stage')
+  if (stage !== -1) {
+    const directory = path.resolve(process.argv[stage + 1] ?? '.')
+    return console.log(`${stageCefRuntime(directory, target)} CEF runtime file(s) copied to ${directory}`)
+  }
   if (fs.existsSync(path.join(target, 'archive.json'))) {
     console.log(`CEF ${version} is already in ${target}`)
     return console.log(`CEF_PATH=${cefPath}`)

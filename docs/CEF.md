@@ -95,8 +95,17 @@ export CEF_PATH="$HOME/.local/share/cef"
 npm run tauri build -- --debug --no-bundle --features cef -- --no-default-features
 ```
 
-The executable finds `libcef.so` next to itself in Cargo's target directory. In
-this repository:
+The executable looks for `libcef.so` and Chromium's resources next to itself.
+The `cef-dll-sys` build script copies them into Cargo's target directory, but
+with the build directory layout of newer Cargo versions they land in
+`target/debug/build/` instead; put them in place with
+
+```bash
+node scripts/fetch-cef.mjs --stage src-tauri/target/debug
+```
+
+(it copies only what is missing; bundling is a separate, unverified path).
+In this repository the smoke test does all of it:
 
 ```bash
 npm run kitchen-sink:smoke:cef
@@ -191,6 +200,8 @@ worth knowing when something behaves oddly.
   `protocol.handle()` schemes) the way WebView2 does, on every platform.
 - **A placeholder page.** A new CEF browser first shows a `data:` page of the
   runtime; it is not reported as a navigation.
+- **CEF's runtime files with newer Cargo.** See step 4 above; found on
+  GitHub's runners, whose Cargo is newer than the one this was developed with.
 - **`bundle.resources` in unbundled builds.** This Tauri no longer copies
   resources next to the executable at build time; the smoke script does it for
   `--no-bundle` builds (both runtimes).
