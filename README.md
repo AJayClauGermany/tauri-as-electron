@@ -154,6 +154,20 @@ interactive checks (dialogs, notifications, tray, devtools, frameless window
 dragging and file drops) to click through. The same source runs on real Electron for
 comparison. See [docs/API-COVERAGE.md](docs/API-COVERAGE.md).
 
+## Experimental: a Chromium (CEF) runtime
+
+On macOS and Linux the system webview is WebKit, and a few things Electron
+apps do have no WebKit counterpart, such as the Chrome DevTools Protocol
+behind `webContents.debugger` and Chromium's `printToPDF` options. The
+[`experimental/cef`](https://github.com/AJayClauGermany/tauri-as-electron/tree/experimental/cef)
+branch can run an app on bundled Chromium instead, through Tauri's
+unreleased CEF runtime ([cef-rs](https://github.com/tauri-apps/cef-rs)), as an
+opt-in `cef` Cargo feature of `tauri-plugin-electron`. It is kept off `main`
+because it builds on an alpha of Tauri whose API differs from Tauri 2, and
+because bundling Chromium brings back Electron's download size. What works
+there, what does not yet, and how to try it:
+[docs/CEF.md on that branch](https://github.com/AJayClauGermany/tauri-as-electron/blob/experimental/cef/docs/CEF.md).
+
 ## License
 
 [0BSD](LICENSE)

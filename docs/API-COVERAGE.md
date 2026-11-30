@@ -144,7 +144,7 @@ for more):
 | `will-attach-webview`, `did-attach-webview` | ✅ | On the embedder (feature `child-webviews`). |
 | `printToPDF` | 🟡 | [native] Resolves with the PDF's bytes. Linux: WebKitGTK prints to GTK's "Print to File" printer (`pageSize` named or in inches, `landscape`, `margins`, `scale`, `pageRanges`, `printBackground`); Windows: WebView2 `PrintToPdf` (the same options, and WebView2's own header and footer for `displayHeaderFooter`); macOS: WKWebView `createPDF`, one page as tall as the content (no paper size, margins, orientation, scale or page ranges). `headerTemplate` / `footerTemplate`, `preferCSSPageSize`, `generateTaggedPDF`, `generateDocumentOutline` are ignored. Electron < 21's microns, `marginsType` and `{ from, to }` are accepted. |
 | `capturePage(rect?)` | 🟡 | [native] A PNG `NativeImage` of the visible page (WebKitGTK `get_snapshot`, WebView2 `CapturePreview`, WKWebView `takeSnapshot`), cropped to `rect`. A hidden window gives an empty image on Linux (WebKitGTK takes no snapshot of a window that is not shown). `stayHidden` / `stayAwake` have no effect. |
-| `savePage`, `debugger`, frame subscriptions | 🚫 | Chromium-only. |
+| `savePage`, `debugger`, frame subscriptions | 🚫 | Chromium-only. `debugger` works on the CEF runtime of the [`experimental/cef` branch](https://github.com/AJayClauGermany/tauri-as-electron/blob/experimental/cef/docs/CEF.md) (bundled Chromium, not on `main`). |
 | `downloadURL` | ✅ | [native] An HTTP transfer in Rust with the window's cookies (`net` feature): emits the session's `will-download`; sizes, `pause` / `resume` / `cancel` work. |
 
 ### IPC
