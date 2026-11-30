@@ -2,12 +2,17 @@
 // generation and key agreement. Everything is checked against real Node
 // (`node:crypto`) in both directions, plus known answers (RFC vectors and
 // values produced by Node, in FIXTURES).
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import nodeCrypto from 'node:crypto'
 import crypto, * as named from '../src/node/crypto.js'
 import { Buffer } from '../src/node/buffer.js'
 import { Readable, Writable } from '../src/node/stream.js'
 import streamPromises from '../src/node/stream-promises.js'
+
+// RSA and Diffie-Hellman run on BigInt here, and key and prime generation is
+// a random search: a test that takes 2 s on a developer machine took 6 s on a
+// CI runner. Vitest's 5 s default is too tight for this file.
+vi.setConfig({ testTimeout: 60_000 })
 
 const NodeBuffer = globalThis.Buffer
 const hex = (bytes) => NodeBuffer.from(bytes).toString('hex')
