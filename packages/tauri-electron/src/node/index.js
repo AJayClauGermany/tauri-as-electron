@@ -6,8 +6,11 @@
 import { registerNodeModule } from '../require.js'
 import electronUpdater from '../main/electron-updater.js'
 import { installNodeLayer } from './install.js'
+import { installMainNetworking } from '../main/global-fetch.js'
 
 installNodeLayer()
+// Node's fetch has no same-origin policy: neither have the main process's fetch and XMLHttpRequest.
+installMainNetworking()
 
 // Not a built-in: electron-builder's updater, for require('electron-updater') in CommonJS main code.
 registerNodeModule('electron-updater', electronUpdater)

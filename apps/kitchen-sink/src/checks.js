@@ -45,6 +45,10 @@ import { waveCNativeModuleChecks } from './checks-wave-c-native-modules.js'
 import { waveCForkChecks } from './checks-wave-c-fork.js'
 import { waveCWebRequestTlsChecks } from './checks-wave-c-webrequest-tls.js'
 import { waveCLocalOriginsChecks } from './checks-wave-c-local-origins.js'
+import { waveDMainChecks } from './checks-wave-d-main.js'
+import { waveDNodeChecks } from './checks-wave-d-node.js'
+import { waveDCryptoChecks } from './checks-wave-d-crypto.js'
+import { waveDWsChecks } from './checks-wave-d-ws.js'
 
 const isElectron = Boolean(process.versions.electron)
 
@@ -138,14 +142,14 @@ const coreChecks = [
     assert(require('url').fileURLToPath('file:///a/b%20c') === '/a/b c', "require('url')")
     return 'same modules as import'
   } },
-  { id: "require('fs') works, require('v8') explains itself", run: () => {
+  { id: "require('fs') works, require('repl') explains itself", run: () => {
     if (typeof require !== 'function') return isElectron ? 'n/a: ESM main process on Electron' : 'no require()'
     // fs is implemented (tauri-plugin-electron's "node-fs" feature).
     assert(require('fs').existsSync(app.getPath('temp')) === true, "require('fs').existsSync")
     try {
       // Other built-ins load; their members throw when called (the same in dev
       // and in production builds, which turn require() into imports).
-      require('v8').serialize('1')
+      require('repl').start({ prompt: '' }).close()
     } catch (error) {
       if (isElectron) return 'n/a: Node is available on Electron'
       assert(error.name === 'NotImplementedError' && error.reason === 'unsupported', `${error.name} ${error.reason}`)
@@ -584,7 +588,7 @@ const coreChecks = [
 
 // Module checks override same-named core checks.
 const moduleIds = new Set(moduleChecks.map((c) => c.id))
-export const checks = [...coreChecks.filter((c) => !moduleIds.has(c.id)), ...moduleChecks, ...nodeChecks, ...layer2Checks, ...layer3Checks, ...layer4Checks, ...waveAChecks, ...waveBNative2Checks, ...waveBBundlerChecks, ...waveBRendererChecks, ...waveBNative1Checks, ...waveBWindowChecks, ...waveCNativeModuleChecks, ...waveCForkChecks, ...waveCWebRequestTlsChecks, ...waveCLocalOriginsChecks, ...waveCWorkersVmChecks, ...waveCCaptureChecks, ...waveCViewsChecks]
+export const checks = [...coreChecks.filter((c) => !moduleIds.has(c.id)), ...moduleChecks, ...nodeChecks, ...layer2Checks, ...layer3Checks, ...layer4Checks, ...waveAChecks, ...waveBNative2Checks, ...waveBBundlerChecks, ...waveBRendererChecks, ...waveBNative1Checks, ...waveBWindowChecks, ...waveCNativeModuleChecks, ...waveCForkChecks, ...waveCWebRequestTlsChecks, ...waveCLocalOriginsChecks, ...waveDMainChecks, ...waveDNodeChecks, ...waveDCryptoChecks, ...waveDWsChecks, ...waveCWorkersVmChecks, ...waveCCaptureChecks, ...waveCViewsChecks]
 
 export function applicationMenu() {
   const isMac = process.platform === 'darwin'
@@ -593,7 +597,7 @@ export function applicationMenu() {
     {
       label: 'File',
       submenu: [
-        { label: 'New Child Window', accelerator: 'CmdOrCtrl+N', click: () => checks.find((c) => c.id === 'BrowserWindow: open visible child').run() },
+        { label: 'New Child Window', accelerator: 'CmdOrCtrl+N', icon: nativeImage.createFromDataURL(PNG_DATA_URL), click: () => checks.find((c) => c.id === 'BrowserWindow: open visible child').run() },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],

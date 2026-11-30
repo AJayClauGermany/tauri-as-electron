@@ -63,6 +63,12 @@ runs JavaScript only inside webviews, so:
   messages (plus zoom, `window.close()` and `-webkit-app-region` dragging),
   like context-isolated, sandboxed Electron renderers. `tauri-plugin-electron`
   grants them at startup; see the security table in API-COVERAGE.md.
+- The main process's **environment is Node's** as far as a page can be:
+  `process` (events, `stdout`, `kill`), `Buffer`, timers, `fetch` and
+  `XMLHttpRequest` without the same-origin policy, and the built-in modules
+  listed in [MIGRATING.md](docs/MIGRATING.md#4-nodejs-code) (`fs`, `crypto`,
+  `net`, `child_process`, ...), with `keytar`, `better-sqlite3`, `node-pty`
+  and `ws` re-implemented and aliased.
 - Electron APIs that are **synchronous** but async in Tauri (`app.getPath`,
   `app.getVersion`, `screen.getAllDisplays`, `BrowserWindow#getSize`, …) are
   pre-fetched before `ready` or cached from window events, so they stay
@@ -146,7 +152,7 @@ Desktop: [TARGET-APPS.md](docs/TARGET-APPS.md) lists every Electron API on
 their main code path and where it stands. A wider
 [survey of 30 open-source Electron apps](docs/APP-SURVEY.md) ranks what
 comes next in [ROADMAP.md](docs/ROADMAP.md). On Linux the kitchen sink
-currently reports **252 automatic checks passing on Tauri** and 5 reported
+currently reports **287 automatic checks passing on Tauri** and 5 reported
 as *unsupported* (`contentTracing`, a check that asserts such errors say
 why, a geolocation request the webview never makes, cancelling a page's own
 request with `webRequest`, and `capturePage` of a hidden window), plus 32

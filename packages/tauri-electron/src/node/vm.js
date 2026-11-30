@@ -472,6 +472,11 @@ export class Script {
   }
 }
 
+/** Node's `vm.createScript(code[, options])`: `new vm.Script(...)` under its old name. */
+export function createScript(code, options) {
+  return new Script(code, options)
+}
+
 export function measureMemory() {
   return Promise.reject(new NotImplementedError('vm.measureMemory', { reason: 'unsupported', hint: 'The webview does not report memory per context.' }))
 }
@@ -493,6 +498,7 @@ export const Module = moduleClass('Module')
 
 const vm = {
   Script,
+  createScript,
   createContext,
   isContext,
   runInContext,

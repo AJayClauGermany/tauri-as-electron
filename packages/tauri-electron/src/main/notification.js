@@ -70,6 +70,13 @@ export class Notification extends EventEmitter {
     return true
   }
 
+  // The system's notification centre cannot be queried or edited from here.
+  static getHistory() { return Promise.resolve([]) }
+  static remove() {}
+  static removeAll() {}
+  static removeGroup() {}
+  static handleActivation() {}
+
   /** Labels of the buttons, in the order 'action' reports them. */
   _buttons() {
     return this.actions.filter((a) => a && (a.type ?? 'button') === 'button').map((a) => String(a.text ?? ''))

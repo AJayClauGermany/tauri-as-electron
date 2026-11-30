@@ -13,7 +13,7 @@ const { forkEntriesInSource, mentionsFork } = require('./fork.cjs')
 
 /** Node built-ins that a webview cannot provide: `import fs from 'fs'` must not be a build error. */
 const NODE_BUILTINS = [
-  'cluster', 'http2', 'inspector', 'inspector/promises', 'repl', 'trace_events', 'v8', 'wasi',
+  'http2', 'repl', 'trace_events', 'wasi',
 ]
 
 /** Node built-ins tauri-electron implements (aliased, like `electron` itself). */
@@ -66,18 +66,26 @@ const NODE_SHIMS = {
   'dns/promises': 'tauri-electron/dns/promises',
   vm: 'tauri-electron/vm',
   worker_threads: 'tauri-electron/worker_threads',
+  v8: 'tauri-electron/v8',
+  cluster: 'tauri-electron/cluster',
+  inspector: 'tauri-electron/inspector',
+  'inspector/promises': 'tauri-electron/inspector/promises',
 }
 
 /**
  * npm packages with native code tauri-electron re-implements on
  * tauri-plugin-electron's `keytar`, `sqlite` and `pty` features (part of
- * PACKAGE_SHIMS). Their real builds cannot load in a webview.
+ * PACKAGE_SHIMS). Their real builds cannot load in a webview. Also `ws`,
+ * which has no native code and needs no feature of its own (it runs on the
+ * net / tls shims) but is handled the same way here: bundlers resolve it to
+ * its browser build, a stub that throws.
  */
 const NATIVE_MODULE_SHIMS = {
   keytar: 'tauri-electron/keytar',
   'better-sqlite3': 'tauri-electron/better-sqlite3',
   sqlite3: 'tauri-electron/sqlite3',
   'node-pty': 'tauri-electron/node-pty',
+  ws: 'tauri-electron/ws',
 }
 
 /** Electron helper packages tauri-electron replaces (aliased like `electron`). */

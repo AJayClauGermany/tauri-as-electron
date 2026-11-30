@@ -4,7 +4,8 @@ A ranked checklist for the next work sessions, built from the
 [survey of 30 open-source Electron apps](APP-SURVEY.md). Order follows
 **apps unblocked ÷ effort**: wave A first (small items that unlock the
 helper packages most apps load at startup), then wave B (one session each,
-broad reach), then wave C (structural, several sessions each). Tick items
+broad reach), then wave C (structural, several sessions each), then wave D
+(the long tail: what was left after C, and the main process's environment). Tick items
 off here when they land, and update [API-COVERAGE.md](API-COVERAGE.md) and
 the kitchen sink in the same change.
 
@@ -245,6 +246,115 @@ block was checked against tauri 2.12 / wry 0.57 (the versions in
   servers. *Apps 12 and 7.* Effort L.
   *Done for Linux and Windows: `certificate-error` (webContents, then app; the session's `setCertificateVerifyProc` is asked first, but only about certificates the webview rejected), `login` (webContents, then app; cancelled without `preventDefault()`, as in Electron) and `select-client-certificate` (Windows only; the first certificate without `preventDefault()`). Linux: WebKitGTK `load-failed-with-tls-errors` (main frames; a trusted certificate is allowed for its host and the page loaded again) and `authenticate` (Basic, Digest, NTLM, Negotiate); Windows: WebView2 `ServerCertificateErrorDetected`, `BasicAuthenticationRequested`, `ClientCertificateRequested` (not verified). An untrusted certificate fails the load with `did-fail-load` (-202 & co.) and `loadURL()` rejects. macOS emits none of them (wry owns the WKNavigationDelegate). `net.request` emits `login` for Basic challenges; `net.fetch` does not consult `setCertificateVerifyProc`.*
 
+## Wave D: the long tail
+
+After wave C every surveyed API exists; what was left were members that did
+nothing, Node functions that threw, and the main process's environment
+(`process`, `fetch`). Ranked the same way: how often ordinary main-process
+code runs into it, over the work.
+
+- [x] **D1. `process` as Node has it.** An EventEmitter
+  (`'uncaughtException'`, `'unhandledRejection'`, `'exit'`, `'warning'`),
+  `stdout` / `stderr` / `stdin`, `kill`, `chdir`, `umask`, user ids,
+  `memoryUsage` / `cpuUsage` / `resourceUsage`, and real numbers behind
+  `app.getAppMetrics` and `process.getProcessMemoryInfo`. *Every app:
+  `process.stdout.write` used to throw, error handlers never ran.* Effort S–M.
+  *Done: `node/process/<op>` on the bridge (`node_process.rs`, no feature;
+  `kill` needs `node-child-process`). The figures are the app's own process
+  (the webview engine's processes hold the JavaScript heap); zeros on Windows.*
+- [x] **D2. `fetch` and `XMLHttpRequest` without CORS in the main process.**
+  Node's `fetch` reaches any server; the main page's did not, and bundlers
+  give axios (9 apps), node-fetch (6) and got their browser transports.
+  *Done: http(s) requests to other origins go through plugin-http
+  (`src/main/global-fetch.js`); the app's own files, custom schemes and
+  synchronous requests stay with the webview. Renderers keep CORS, as in
+  Electron.*
+- [x] **D3. `crypto`: ciphers, keys, signatures.** `createCipheriv`,
+  `KeyObject`, `createSign` / `sign`, `publicEncrypt`, `generateKeyPair`,
+  `createECDH`, `createDiffieHellman`. *Apps 19 import `crypto`;
+  `electron-store`'s `encryptionKey` and every JWT library need these.*
+  Effort M–L.
+  *Done in JavaScript (@noble/ciphers, @noble/curves, RSA and DH on BigInt),
+  synchronous, interoperable with Node in both directions. Not constant-time;
+  no `X509Certificate`, DSA, 3DES, CCM. `Buffer` now decodes invalid UTF-8
+  like Node and has `'base64url'` (conf derives its key from
+  `iv.toString()`).*
+- [x] **D4. Node's long tail.** `fs.cp`, `opendir`, `glob`, `readv` /
+  `writev`; `v8`, `cluster`, `inspector` as small modules instead of
+  throwing stubs; `util.parseArgs`, `MIMEType`, `events`, `url`, `path`,
+  `stream`, `assert` fillers. Effort M.
+  *Done. `EventEmitter#once` now registers through `on()` as Node's does: a
+  stream did not start flowing on `once('data')` before. `v8.serialize`
+  uses its own format. Still missing: `lutimes`, `lchown`, `fchmod`,
+  `fchown`, `futimes`, `statfs`, `link`, `chown`.*
+- [x] **D5. Brotli in `zlib`.** The `brotli` crate Tauri compresses assets
+  with, over the synchronous bridge. Effort S.
+  *Done (`node_zlib.rs`, no feature); streams produce their output at the end.*
+- [x] **D6. `before-input-event` that can be prevented.** *Apps 11.*
+  Effort S.
+  *Done: the renderer bootstrap asks the main process synchronously before
+  the page's handlers run, while a listener is registered.*
+- [x] **D7. `did-fail-load` for failed loads.** *Apps 8.* Effort S–M.
+  *Done for Linux (WebKitGTK `load-failed`) and Windows (WebView2
+  `NavigationCompleted`, not verified): Chromium's error codes, `loadURL()`
+  rejects. Not on macOS (wry owns the navigation delegate).*
+- [x] **D8. Events from the page and the window.** `page-favicon-updated`
+  (3), `update-target-url`, `media-started-playing` / `media-paused` /
+  `audio-state-changed`, `enter/leave-html-full-screen`,
+  `did-frame-finish-load` (3), `did-frame-navigate`, `resized` / `moved`,
+  `always-on-top-changed`. Effort S.
+  *Done.*
+- [x] **D9. Window long tail.** Property forms of the flags (`closable`,
+  `movable`, `kiosk`, ...), `vibrancy` / `setVibrancy` and
+  `backgroundMaterial` (4 + 2 apps) on Tauri's window effects, `setOpacity`
+  (5). Effort S.
+  *Done; `setOpacity` on Windows only (Electron has none on Linux; macOS
+  needs `NSWindow.alphaValue`). Effects and opacity are not verified (no
+  effect on Linux).*
+- [x] **D10. Small members across modules.** `app.getFileIcon` (2),
+  `getApplicationNameForProtocol` / `getApplicationInfoForProtocol`,
+  `net.resolveHost`, `webContents.sendInputEvent` (3), `sendToFrame`,
+  `contextBridge.executeInMainWorld` (2), `globalShortcut.setSuspended`,
+  `app.isActive` / `getRecentDocuments` / `dock.setBadge`, menu item
+  `icon`s, `webFrame` and `session` stubs. Effort S–M.
+  *Done (`os_integration.rs`): file icons and protocol applications on Linux
+  (gio, the icon theme) and Windows (the shell; not verified), not on macOS.
+  `sendInputEvent` dispatches DOM events (not trusted input).*
+- [x] **D11. The `ws` package.** Bundlers resolve it to a stub that throws
+  in a webview. *Apps 7.* Effort M.
+  *Done: aliased to a WebSocket client and server on the `net` / `tls` /
+  `http` shims (`src/native/ws.js`); see API-COVERAGE.md.*
+
+## What is left
+
+Nothing below is small. Each needs a decision first (which platforms, or
+whether it belongs to the experimental engine work):
+
+- **`path` on Windows.** `path` is the POSIX implementation everywhere
+  (`path.win32` is real). `path.basename('C:\\a\\b.txt')` is therefore
+  wrong on Windows. Switching needs the app-file mapping (`__dirname`,
+  `loadFile`) re-tested on Windows, which no session has had.
+- **`will-navigate` for navigations started by script, `will-redirect`.**
+  Tauri's navigation hook is synchronous and does not tell frames apart;
+  WebKitGTK's `decide-policy` could hold a navigation, WebView2's
+  `NavigationStarting` cannot.
+- **`session.webRequest` for page requests** on Linux and macOS (C7), and
+  response headers on Windows.
+- **Spell checking**: languages and suggestions in `context-menu`.
+- **macOS native gaps**: TLS / auth events and `did-fail-load` (wry owns the
+  navigation delegate), `powerMonitor` events, `setOpacity`, `getFileIcon`,
+  `getApplicationInfoForProtocol`. `powerMonitor` events on Windows.
+- **Verification on Windows and macOS.** Most native code for them is
+  compile-checked only (Windows) or not even that (macOS).
+- **Node**: `http2` (needed by `@grpc/grpc-js`), `SharedArrayBuffer` in
+  workers, the `fs` functions listed under D4, `X509Certificate`.
+- **Engine-level features** with no counterpart in WebKit / WebView2, the
+  candidates for an embedded-Chromium variant: Chrome extensions
+  (`session.loadExtension`, devtools extensions), `webContents.debugger`
+  (the DevTools Protocol), `contentTracing`, offscreen rendering and frame
+  subscriptions, `getNativeWindowHandle`, isolated worlds (a real
+  `contextIsolation`), V8 snapshots and heap tools, native `.node` addons.
+
 ## Leave as they are
 
 Used by several apps, but a no-op or a never-emitted event does no harm,
@@ -255,8 +365,7 @@ or there is no Tauri equivalent:
   `crashReporter.start` (3).
 - Accepted no-ops: `app.setAppUserModelId` (14),
   `disableHardwareAcceleration` (13), `setWindowButtonPosition` (6),
-  `setVibrancy` / `backgroundMaterial` (4), `TouchBar` (4),
-  `Session.clearCache` (9).
+  `TouchBar` (4), `Session.clearCache` (9).
 - Not possible: `getNativeWindowHandle` (3), `webContents.debugger` (3),
   Chrome extensions (`electron-devtools-installer`, 11 apps, development
   only), `contentTracing` (1).
@@ -264,6 +373,6 @@ or there is no Tauri equivalent:
 ## Already done
 
 Everything [TARGET-APPS.md](TARGET-APPS.md) lists as ✅, Node layers 1–4
-([NODE-COMPAT-PLAN.md](NODE-COMPAT-PLAN.md)), and waves A, B and C above
+([NODE-COMPAT-PLAN.md](NODE-COMPAT-PLAN.md)), and waves A, B, C and D above
 (C7 in part). Of the 118 Electron APIs that at least 10 of the 30 apps use,
 106 worked before wave C.

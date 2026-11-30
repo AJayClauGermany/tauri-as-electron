@@ -151,7 +151,8 @@ describe('zlib', () => {
       const theirs = (() => { try { bad.toString().includes('subarray') ? nodeZlib.gunzipSync(nodeZlib.gzipSync('hello').subarray(0, 10)) : nodeZlib.gunzipSync(Buffer.from('nope')) } catch (e) { return [e.code, e.errno, e.message] } })()
       expect(ours).toEqual(theirs)
     }
-    expect(() => zlib.brotliCompressSync('x')).toThrow(/Brotli/)
+    // Brotli is done by tauri-plugin-electron: outside Tauri it says so (see wave-d-electron.test.js).
+    expect(() => zlib.brotliCompressSync('x')).toThrow(/needs the Tauri runtime/)
   })
 
   it('streams and calls back', async () => {

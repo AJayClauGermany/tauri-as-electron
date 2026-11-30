@@ -70,13 +70,23 @@ describe('redirect', () => {
   })
 
   it('stubs other Node built-ins, one module per built-in', () => {
-    expect(at('v8')).toBe(`${nodeBuiltin}?v8`)
-    expect(at('node:cluster')).toBe(`${nodeBuiltin}?cluster`)
+    expect(at('http2')).toBe(`${nodeBuiltin}?http2`)
+    expect(at('node:wasi')).toBe(`${nodeBuiltin}?wasi`)
+    // v8, cluster and inspector are shims now (cluster's require() is an EventEmitter, as in Node).
+    expect(at('v8')).toMatch(/src[\\/]node[\\/]v8\.js$/)
+    expect(at('node:inspector')).toMatch(/src[\\/]node[\\/]inspector\.js$/)
+    expect(at('inspector/promises')).toMatch(/src[\\/]node[\\/]inspector-promises\.js$/)
+    expect(at('node:cluster')).toMatch(/bundler[\\/]cluster\.cjs$/)
+    expect(typeof require(at('cluster')).on).toBe('function')
+    expect(require(at('cluster')).isPrimary).toBe(true)
     expect(at('vm')).toMatch(/src[\\/]node[\\/]vm\.js$/)
     expect(at('node:worker_threads')).toMatch(/src[\\/]node[\\/]worker-threads\.js$/)
     expect(at('net')).toMatch(/src[\\/]node[\\/]net\.js$/)
     expect(at('node:dns/promises')).toMatch(/src[\\/]node[\\/]dns-promises\.js$/)
     expect(at('path', { aliasPath: false })).toBe(`${nodeBuiltin}?path`)
+    // The `ws` package: require('ws') is the WebSocket class, as with the real one.
+    expect(at('ws')).toMatch(/bundler[\\/]ws\.cjs$/)
+    expect(at('ws', { userResolved: new Set(['ws']) })).toBeNull()
   })
 
   it('respects resolve.alias / resolve.fallback the project already has', () => {
@@ -138,12 +148,14 @@ describe.each([
     expect(main).not.toMatch(/\bMAIN_WINDOW_WEBPACK_ENTRY\b/)
     expect(main).toContain(`path.join("/src", 'index.html')`)
     expect(main).toContain('"/src/main.js"')
-    // electron → tauri-electron; fs → tauri-electron's fs; v8 → the stub
-    // that explains itself; no Node require().
+    // electron → tauri-electron; fs → tauri-electron's fs; v8 → its shim;
+    // http2 → the stub that explains itself; no Node require().
     expect(main).toContain(moduleId('src/index.js'))
     expect(main).toContain(moduleId('src/node/fs.js'))
     expect(main).not.toContain('node-builtin.cjs?fs"') // as a module id
-    expect(main).toContain('node-builtin.cjs?v8')
+    expect(main).toContain(moduleId('src/node/v8.js'))
+    expect(main).not.toContain('node-builtin.cjs?v8')
+    expect(main).toContain('node-builtin.cjs?http2')
     expect(main).toContain('registerNodeModule(') // bundler/main-node.js: fs & co. for require()
     expect(main).toMatch(/__TAURI_ELECTRON_APP__ = .*"entries":\[/) // where the app's files are (DefinePlugin)
     expect(main).toMatch(/const \{ app, BrowserWindow \} = __webpack_require__\(/)

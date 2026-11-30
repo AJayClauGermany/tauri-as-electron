@@ -1,61 +1,44 @@
 /**
- * Node's `crypto`, the part a webview can provide synchronously:
+ * Node's `crypto`, in JavaScript and synchronous where Node is (Web Crypto is
+ * async-only, so it backs nothing here but random values and the
+ * asynchronous `generateKeyPair`):
  *
  * - hashes and HMAC (`createHash`, `createHmac`, `hash`), PBKDF2, HKDF and
- *   scrypt, from @noble/hashes (pure JavaScript: Web Crypto is async-only,
- *   and these are synchronous in Node);
+ *   scrypt, from @noble/hashes;
  * - random values (`randomBytes`, `randomFill`, `randomInt`, `randomUUID`,
  *   `getRandomValues`) and `webcrypto` / `subtle` from the Web Crypto API;
- * - `timingSafeEqual`, `getHashes`.
+ * - ciphers (`createCipheriv` / `createDecipheriv`: AES and ChaCha20), in
+ *   crypto-cipher.js;
+ * - keys (`KeyObject`, `createSecretKey` / `createPublicKey` /
+ *   `createPrivateKey`: PEM, DER, JWK), in crypto-keys.js, and their
+ *   generation, in crypto-keygen.js;
+ * - signatures and RSA encryption (`createSign` / `createVerify`, `sign` /
+ *   `verify`, `publicEncrypt` & co.), in crypto-sign.js;
+ * - key agreement (`createECDH`, `diffieHellman`, `createDiffieHellman`), in
+ *   crypto-dh.js;
+ * - `timingSafeEqual`, `getHashes`, `getCiphers`, `getCurves`, `constants`.
  *
- * Ciphers, signatures, key pairs and Diffie-Hellman throw NotImplementedError
- * (reason `unimplemented`): use `crypto.subtle` meanwhile.
+ * X.509 certificates (`X509Certificate`, `Certificate`), engines and FIPS mode
+ * throw NotImplementedError (reason `unimplemented`).
  */
-import { md5, sha1, ripemd160 } from '@noble/hashes/legacy.js'
-import { sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from '@noble/hashes/sha2.js'
-import { sha3_224, sha3_256, sha3_384, sha3_512, shake128, shake256 } from '@noble/hashes/sha3.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { pbkdf2 as noblePbkdf2, pbkdf2Async } from '@noble/hashes/pbkdf2.js'
 import { hkdf as nobleHkdf } from '@noble/hashes/hkdf.js'
 import { scrypt as nobleScrypt, scryptAsync } from '@noble/hashes/scrypt.js'
-import { NotImplementedError } from '../internal/runtime.js'
 import { Buffer } from './buffer.js'
 import { Transform } from './stream.js'
-
-const ALGORITHMS = {
-  md5, sha1, ripemd160, rmd160: ripemd160, sha224, sha256, sha384, sha512,
-  'sha512-224': sha512_224, 'sha512-256': sha512_256,
-  'sha3-224': sha3_224, 'sha3-256': sha3_256, 'sha3-384': sha3_384, 'sha3-512': sha3_512,
-  shake128, shake256,
-}
-
-function codedError(Ctor, code, message) {
-  const error = new Ctor(message)
-  error.code = code
-  return error
-}
-
-/** The noble hash for a Node algorithm name (`'SHA256'`, `'sha-256'`, `'RSA-SHA256'`). */
-function algorithm(name) {
-  if (typeof name !== 'string') throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "algorithm" argument must be of type string. Received ${typeof name}`)
-  const key = name.toLowerCase().replace(/^rsa-/, '').replace(/^sha-(\d)/, 'sha$1')
-  const hash = ALGORITHMS[key]
-  if (!hash) throw codedError(Error, 'ERR_OSSL_EVP_UNSUPPORTED', 'Digest method not supported')
-  return hash
-}
-
-/** string / Buffer / TypedArray / DataView / ArrayBuffer → bytes. */
-function bytes(data, encoding, name = 'data') {
-  if (typeof data === 'string') return Buffer.from(data, encoding && encoding !== 'buffer' ? encoding : 'utf8')
-  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-  if (data instanceof ArrayBuffer) return new Uint8Array(data)
-  throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received ${data === null ? 'null' : typeof data}`)
-}
-
-function output(digest, encoding) {
-  const buffer = Buffer.from(digest.buffer, digest.byteOffset, digest.byteLength)
-  return encoding && encoding !== 'buffer' ? buffer.toString(encoding) : buffer
-}
+import { Cipheriv, Decipheriv, createCipheriv, createDecipheriv, getCipherInfo, getCiphers } from './crypto-cipher.js'
+import {
+  DiffieHellman, DiffieHellmanGroup, ECDH, createDiffieHellman, createDiffieHellmanGroup, createECDH, diffieHellman, getDiffieHellman,
+} from './crypto-dh.js'
+import {
+  checkPrime, checkPrimeSync, generateKey, generateKeyPair, generateKeyPairSync, generateKeySync, generatePrime, generatePrimeSync,
+} from './crypto-keygen.js'
+import { KeyObject, createPrivateKey, createPublicKey, createSecretKey, getCurves, secretBytes } from './crypto-keys.js'
+import {
+  Sign, Verify, createSign, createVerify, privateDecrypt, privateEncrypt, publicDecrypt, publicEncrypt, sign, verify,
+} from './crypto-sign.js'
+import { NotImplementedError, algorithm, bytes, codedError, fillRandom, later, notYet, output } from './crypto-util.js'
 
 const finalized = () => codedError(Error, 'ERR_CRYPTO_HASH_FINALIZED', 'Digest already called')
 
@@ -104,8 +87,7 @@ export class Hash extends Transform {
 export class Hmac extends Transform {
   constructor(name, key, options = {}) {
     super(options)
-    if (key && typeof key === 'object' && key.type === 'secret' && typeof key.export === 'function') key = key.export()
-    this._state = hmac.create(algorithm(name), bytes(key, options.encoding, 'key'))
+    this._state = hmac.create(algorithm(name), secretBytes(key, options.encoding))
     this._done = false
   }
 
@@ -144,9 +126,6 @@ export function getHashes() {
   return ['md5', 'ripemd160', 'rmd160', 'sha1', 'sha224', 'sha256', 'sha3-224', 'sha3-256', 'sha3-384', 'sha3-512', 'sha384', 'sha512', 'sha512-224', 'sha512-256', 'shake128', 'shake256']
 }
 
-export const getCiphers = () => []
-export const getCurves = () => []
-
 // --- random values ---------------------------------------------------------------------------------
 
 export const webcrypto = globalThis.crypto
@@ -156,21 +135,11 @@ export function getRandomValues(array) {
   return globalThis.crypto.getRandomValues(array)
 }
 
-/** Fill a view in chunks: getRandomValues takes at most 65536 bytes at a time. */
-function fillRandom(view) {
-  for (let offset = 0; offset < view.length; offset += 65536) {
-    globalThis.crypto.getRandomValues(view.subarray(offset, Math.min(view.length, offset + 65536)))
-  }
-  return view
-}
-
 function checkSize(size, name = 'size') {
   if (typeof size !== 'number' || !Number.isInteger(size) || size < 0 || size > 2 ** 31 - 1) {
     throw codedError(RangeError, 'ERR_OUT_OF_RANGE', `The value of "${name}" is out of range. It must be >= 0 && <= 2147483647. Received ${size}`)
   }
 }
-
-const later = (fn) => setTimeout(fn, 0)
 
 /** `crypto.randomBytes(size, [callback])`. */
 export function randomBytes(size, callback) {
@@ -273,7 +242,7 @@ export function pbkdf2(password, salt, iterations, keylen, digest, callback) {
 
 /** `crypto.hkdfSync(digest, ikm, salt, info, keylen)`: an ArrayBuffer, as in Node. */
 export function hkdfSync(digest, ikm, salt, info, keylen) {
-  const key = nobleHkdf(algorithm(digest), bytes(ikm, undefined, 'ikm'), bytes(salt, undefined, 'salt'), bytes(info, undefined, 'info'), keylen)
+  const key = nobleHkdf(algorithm(digest), secretBytes(ikm, undefined, 'ikm'), bytes(salt, undefined, 'salt'), bytes(info, undefined, 'info'), keylen)
   return key.buffer.slice(key.byteOffset, key.byteOffset + key.byteLength)
 }
 
@@ -314,45 +283,120 @@ export function scrypt(password, salt, keylen, options, callback) {
     .then((key) => later(() => callback(null, output(key))), (error) => later(() => callback(error)))
 }
 
+// --- ciphers, keys, signatures, key agreement ------------------------------------------------------
+
+export {
+  Cipheriv, Decipheriv, createCipheriv, createDecipheriv, getCipherInfo, getCiphers,
+  KeyObject, createSecretKey, createPublicKey, createPrivateKey, getCurves,
+  generateKeyPair, generateKeyPairSync, generateKey, generateKeySync, checkPrime, checkPrimeSync, generatePrime, generatePrimeSync,
+  Sign, Verify, createSign, createVerify, sign, verify, publicEncrypt, privateDecrypt, privateEncrypt, publicDecrypt,
+  ECDH, DiffieHellman, DiffieHellmanGroup, createECDH, diffieHellman, createDiffieHellman, createDiffieHellmanGroup, getDiffieHellman,
+}
+
 // --- not implemented yet ---------------------------------------------------------------------------
 
-function notYet(name) {
-  return () => {
-    throw new NotImplementedError(`crypto.${name}`, { reason: 'unimplemented', hint: 'Ciphers, signatures and key pairs are not implemented yet: use crypto.subtle (Web Crypto) meanwhile.' })
+const X509_HINT = 'X.509 certificates are not parsed yet; crypto.createPublicKey() does read the public key of a PEM certificate.'
+
+/** Node's X509Certificate: not implemented, the constructor throws. */
+export class X509Certificate {
+  constructor() {
+    notYet('X509Certificate', X509_HINT)()
   }
 }
 
-export const createCipheriv = notYet('createCipheriv')
-export const createDecipheriv = notYet('createDecipheriv')
-export const createSign = notYet('createSign')
-export const createVerify = notYet('createVerify')
-export const sign = notYet('sign')
-export const verify = notYet('verify')
-export const generateKeyPair = notYet('generateKeyPair')
-export const generateKeyPairSync = notYet('generateKeyPairSync')
-export const generateKey = notYet('generateKey')
-export const generateKeySync = notYet('generateKeySync')
-export const createSecretKey = notYet('createSecretKey')
-export const createPublicKey = notYet('createPublicKey')
-export const createPrivateKey = notYet('createPrivateKey')
-export const publicEncrypt = notYet('publicEncrypt')
-export const privateDecrypt = notYet('privateDecrypt')
-export const privateEncrypt = notYet('privateEncrypt')
-export const publicDecrypt = notYet('publicDecrypt')
-export const createECDH = notYet('createECDH')
-export const createDiffieHellman = notYet('createDiffieHellman')
-export const getDiffieHellman = notYet('getDiffieHellman')
-export const diffieHellman = notYet('diffieHellman')
+/** Node's Certificate (SPKAC, the `<keygen>` element's format): not implemented. */
+export class Certificate {}
+Certificate.exportChallenge = notYet('Certificate.exportChallenge', 'SPKAC is not implemented.')
+Certificate.exportPublicKey = notYet('Certificate.exportPublicKey', 'SPKAC is not implemented.')
+Certificate.verifySpkac = notYet('Certificate.verifySpkac', 'SPKAC is not implemented.')
 
-export const constants = Object.freeze({})
+export const setEngine = notYet('setEngine', 'There is no OpenSSL in a webview, so no engines.')
+
+/** `crypto.getFips()`: 0, this is not a FIPS provider. */
+export const getFips = () => 0
+
+/** `crypto.setFips(bool)`: FIPS mode cannot be turned on. */
+export function setFips(enabled) {
+  if (enabled) throw new NotImplementedError('crypto.setFips', { reason: 'unimplemented', hint: 'There is no FIPS mode: the algorithms are JavaScript implementations.' })
+}
+
+/** `crypto.secureHeapUsed()`: there is no secure heap. */
+export const secureHeapUsed = () => ({ total: 0, used: 0, utilization: 0, min: 0 })
+
+const CIPHER_LIST = 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:'
+  + 'ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:'
+  + 'ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA'
+
+/** `crypto.constants`, with the values of Node 22 (OpenSSL 3). */
+export const constants = Object.freeze({
+  OPENSSL_VERSION_NUMBER: 0x30500090,
+  SSL_OP_ALL: 2147485776,
+  SSL_OP_ALLOW_NO_DHE_KEX: 1024,
+  SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION: 262144,
+  SSL_OP_CIPHER_SERVER_PREFERENCE: 4194304,
+  SSL_OP_CISCO_ANYCONNECT: 32768,
+  SSL_OP_COOKIE_EXCHANGE: 8192,
+  SSL_OP_CRYPTOPRO_TLSEXT_BUG: 2147483648,
+  SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS: 2048,
+  SSL_OP_LEGACY_SERVER_CONNECT: 4,
+  SSL_OP_NO_COMPRESSION: 131072,
+  SSL_OP_NO_ENCRYPT_THEN_MAC: 524288,
+  SSL_OP_NO_QUERY_MTU: 4096,
+  SSL_OP_NO_RENEGOTIATION: 1073741824,
+  SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION: 65536,
+  SSL_OP_NO_SSLv2: 0,
+  SSL_OP_NO_SSLv3: 33554432,
+  SSL_OP_NO_TICKET: 16384,
+  SSL_OP_NO_TLSv1: 67108864,
+  SSL_OP_NO_TLSv1_1: 268435456,
+  SSL_OP_NO_TLSv1_2: 134217728,
+  SSL_OP_NO_TLSv1_3: 536870912,
+  SSL_OP_PRIORITIZE_CHACHA: 2097152,
+  SSL_OP_TLS_ROLLBACK_BUG: 8388608,
+  ENGINE_METHOD_RSA: 1,
+  ENGINE_METHOD_DSA: 2,
+  ENGINE_METHOD_DH: 4,
+  ENGINE_METHOD_RAND: 8,
+  ENGINE_METHOD_EC: 2048,
+  ENGINE_METHOD_CIPHERS: 64,
+  ENGINE_METHOD_DIGESTS: 128,
+  ENGINE_METHOD_PKEY_METHS: 512,
+  ENGINE_METHOD_PKEY_ASN1_METHS: 1024,
+  ENGINE_METHOD_ALL: 65535,
+  ENGINE_METHOD_NONE: 0,
+  DH_CHECK_P_NOT_SAFE_PRIME: 2,
+  DH_CHECK_P_NOT_PRIME: 1,
+  DH_UNABLE_TO_CHECK_GENERATOR: 4,
+  DH_NOT_SUITABLE_GENERATOR: 8,
+  RSA_PKCS1_PADDING: 1,
+  RSA_NO_PADDING: 3,
+  RSA_PKCS1_OAEP_PADDING: 4,
+  RSA_X931_PADDING: 5,
+  RSA_PKCS1_PSS_PADDING: 6,
+  RSA_PSS_SALTLEN_DIGEST: -1,
+  RSA_PSS_SALTLEN_MAX_SIGN: -2,
+  RSA_PSS_SALTLEN_AUTO: -2,
+  defaultCoreCipherList: CIPHER_LIST,
+  TLS1_VERSION: 769,
+  TLS1_1_VERSION: 770,
+  TLS1_2_VERSION: 771,
+  TLS1_3_VERSION: 772,
+  POINT_CONVERSION_COMPRESSED: 2,
+  POINT_CONVERSION_UNCOMPRESSED: 4,
+  POINT_CONVERSION_HYBRID: 6,
+  defaultCipherList: CIPHER_LIST,
+})
 
 const crypto = {
-  Hash, Hmac, createHash, createHmac, hash, getHashes, getCiphers, getCurves, webcrypto, subtle, getRandomValues,
+  Hash, Hmac, createHash, createHmac, hash, getHashes, getCiphers, getCipherInfo, getCurves, webcrypto, subtle, getRandomValues,
   randomBytes, pseudoRandomBytes, prng, rng, randomFillSync, randomFill, randomInt, randomUUID, timingSafeEqual,
-  pbkdf2Sync, pbkdf2, hkdfSync, hkdf, scryptSync, scrypt, createCipheriv, createDecipheriv, createSign,
-  createVerify, sign, verify, generateKeyPair, generateKeyPairSync, generateKey, generateKeySync, createSecretKey,
-  createPublicKey, createPrivateKey, publicEncrypt, privateDecrypt, privateEncrypt, publicDecrypt, createECDH,
-  createDiffieHellman, getDiffieHellman, diffieHellman, constants,
+  pbkdf2Sync, pbkdf2, hkdfSync, hkdf, scryptSync, scrypt,
+  Cipheriv, Decipheriv, createCipheriv, createDecipheriv,
+  KeyObject, createSecretKey, createPublicKey, createPrivateKey,
+  generateKeyPair, generateKeyPairSync, generateKey, generateKeySync, checkPrime, checkPrimeSync, generatePrime, generatePrimeSync,
+  Sign, Verify, createSign, createVerify, sign, verify, publicEncrypt, privateDecrypt, privateEncrypt, publicDecrypt,
+  ECDH, DiffieHellman, DiffieHellmanGroup, createECDH, diffieHellman, createDiffieHellman, createDiffieHellmanGroup, getDiffieHellman,
+  X509Certificate, Certificate, setEngine, getFips, setFips, secureHeapUsed, constants,
 }
 
 export default crypto

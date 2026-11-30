@@ -10,4 +10,12 @@ export const contextBridge = {
   exposeInIsolatedWorld(_worldId, key, api) {
     contextBridge.exposeInMainWorld(key, api)
   },
+  /**
+   * Run `func(...args)` in the page's world: the only world there is here,
+   * so it is simply called (values are not cloned across a boundary).
+   */
+  executeInMainWorld({ func, args = [] } = {}) {
+    if (typeof func !== 'function') throw new TypeError('executeInMainWorld: func must be a function')
+    return func(...args)
+  },
 }

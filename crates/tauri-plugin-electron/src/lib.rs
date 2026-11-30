@@ -66,12 +66,6 @@ mod message_box;
 mod native_modules;
 #[cfg(feature = "node-child-process")]
 mod node_child_process;
-#[cfg(any(
-    feature = "node-fs",
-    feature = "node-os",
-    feature = "node-child-process",
-    feature = "node-net"
-))]
 mod node_common;
 #[cfg(feature = "node-net")]
 mod node_dns;
@@ -86,11 +80,14 @@ mod node_net;
 mod node_net_commands;
 #[cfg(feature = "node-os")]
 mod node_os;
+mod node_process;
 #[cfg(feature = "node-tls")]
 mod node_tls;
 mod node_windows;
+mod node_zlib;
 #[cfg(all(desktop, feature = "notification"))]
 mod notification;
+mod os_integration;
 mod permissions;
 #[cfg(all(desktop, feature = "power-save-blocker"))]
 mod power;
@@ -547,6 +544,18 @@ fn handle_bridge<R: Runtime>(
             let query = request.uri().query().unwrap_or("").to_string();
             handle_node(&app, &label, p, &query, request.body().clone(), responder);
         }
+        // app.getApplicationNameForProtocol(): the scheme's default application.
+        p if p.starts_with("protocol-application/") => {
+            if label != MAIN_LABEL {
+                return respond(responder, 403, "text/plain", Vec::new());
+            }
+            let scheme = p.trim_start_matches("protocol-application/");
+            respond_json(
+                responder,
+                200,
+                &json!(os_integration::protocol_application(scheme)),
+            );
+        }
         // A `<webview>` element of this page moved (feature child-webviews).
         "view/bounds" => match views::tag_bounds(&app, &label, request.body()) {
             Ok(()) => respond(responder, 204, "text/plain", Vec::new()),
@@ -785,6 +794,32 @@ fn handle_node<R: Runtime>(
                     &json!({ "code": "ERR_FEATURE_DISABLED", "feature": "node-child-process" }),
                 );
             }
+        }
+        // process.memoryUsage(), cpuUsage(), getuid(), kill(), chdir(), umask().
+        "process" => {
+            let _ = body;
+            let op = op.to_string();
+            thread::spawn(move || match node_process::run(&op, &args) {
+                Ok(value) => respond_json(responder, 200, &value),
+                Err(error) if error.code == "ERR_FEATURE_DISABLED" => respond_json(
+                    responder,
+                    501,
+                    &json!({ "code": "ERR_FEATURE_DISABLED", "feature": error.message }),
+                ),
+                Err(error) => respond_json(responder, 400, &json!(error)),
+            });
+        }
+        // zlib's Brotli functions.
+        "zlib" => {
+            let op = op.to_string();
+            thread::spawn(move || match node_zlib::run(&op, &args, &body) {
+                Ok(bytes) => respond(responder, 200, "application/octet-stream", bytes),
+                Err(error) => respond_json(
+                    responder,
+                    400,
+                    &json!({ "code": "ERR_BROTLI_FAILED", "syscall": "brotli", "message": error.to_string() }),
+                ),
+            });
         }
         // better-sqlite3 and node-pty's synchronous calls (features sqlite, pty).
         "sqlite" | "pty" => native_modules::bridge(label, module, op, body, responder),
@@ -1668,7 +1703,10 @@ impl Builder {
                 web_request::web_request_listeners,
                 web_request::web_request_respond,
                 tls_auth::tls_auth_respond,
-                trusted_origins::set_trusted_renderer
+                trusted_origins::set_trusted_renderer,
+                os_integration::set_window_opacity,
+                os_integration::file_icon,
+                os_integration::resolve_host
             ])
             .setup(move |app, _api| {
                 app.manage(SharedBridge::default());

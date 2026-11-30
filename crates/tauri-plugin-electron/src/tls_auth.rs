@@ -14,11 +14,17 @@
 //!   `ClientCertificateRequested` (the mutually trusted certificates).
 //! - **macOS**: wry owns the WKNavigationDelegate, so nothing is reported.
 //!
+//! Failed main-frame loads (`did-fail-load` for a host that does not resolve,
+//! a refused connection, a missing file, ...) are reported from the same
+//! hooks: WebKitGTK's `load-failed`, WebView2's `NavigationCompleted`. The
+//! webview then shows its own error page.
+//!
 //! Events reach the main window as `tauri-electron:certificate-error`
 //! `{ id, label, url, errors, certificate: [pem, ...], isMainFrame }`,
 //! `tauri-electron:login` `{ id, label, url, scheme, host, port, realm,
 //! isProxy }` and `tauri-electron:select-client-certificate`
-//! `{ id, label, url, certificates: [[pem, ...], ...] }`.
+//! `{ id, label, url, certificates: [[pem, ...], ...] }`; a failed load as
+//! `tauri-electron:load-failed` `{ label, url, kind, message }`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -34,6 +40,8 @@ pub const CERTIFICATE_EVENT: &str = "tauri-electron:certificate-error";
 pub const LOGIN_EVENT: &str = "tauri-electron:login";
 #[allow(dead_code)]
 pub const CLIENT_CERTIFICATE_EVENT: &str = "tauri-electron:select-client-certificate";
+#[allow(dead_code)]
+pub const LOAD_FAILED_EVENT: &str = "tauri-electron:load-failed";
 
 #[derive(Default)]
 pub struct TlsAuth {
@@ -124,10 +132,46 @@ pub mod gtk {
     use webkit2gtk::{
         ffi,
         gio::{self, prelude::TlsCertificateExt, TlsCertificateFlags},
-        glib::translate::{ToGlibPtr, ToGlibPtrMut},
+        glib::{
+            self,
+            translate::{ToGlibPtr, ToGlibPtrMut},
+        },
         AuthenticationRequest, AuthenticationRequestExt, AuthenticationScheme, Credential,
-        CredentialPersistence, WebContextExt, WebView, WebViewExt,
+        CredentialPersistence, NetworkError, PolicyError, WebContextExt, WebView, WebViewExt,
     };
+
+    /// What kind of failure a `load-failed` error is, for `did-fail-load`.
+    /// None: not a failure to report (a cancelled load, a load turned into
+    /// a download or stopped by a policy decision).
+    fn failure_kind(error: &glib::Error) -> Option<&'static str> {
+        if error.matches(NetworkError::Cancelled) || error.kind::<PolicyError>().is_some() {
+            return None;
+        }
+        if let Some(network) = error.kind::<NetworkError>() {
+            return Some(match network {
+                NetworkError::FileDoesNotExist => "file-not-found",
+                NetworkError::UnknownProtocol => "unknown-scheme",
+                _ => "failed",
+            });
+        }
+        if error.kind::<gio::ResolverError>().is_some() {
+            return Some("name-not-resolved");
+        }
+        if let Some(io) = error.kind::<gio::IOErrorEnum>() {
+            return Some(match io {
+                gio::IOErrorEnum::ConnectionRefused => "connection-refused",
+                gio::IOErrorEnum::TimedOut => "timed-out",
+                gio::IOErrorEnum::HostUnreachable | gio::IOErrorEnum::NetworkUnreachable => {
+                    "unreachable"
+                }
+                gio::IOErrorEnum::HostNotFound => "name-not-resolved",
+                gio::IOErrorEnum::BrokenPipe => "connection-closed",
+                gio::IOErrorEnum::Cancelled => return None,
+                _ => "failed",
+            });
+        }
+        Some("failed")
+    }
 
     enum Pending {
         Certificate {
@@ -176,6 +220,17 @@ pub mod gtk {
 
     /// Called on the main thread for each webview `create_window` makes.
     pub fn attach<R: Runtime>(app: &AppHandle<R>, view: &WebView, label: &str) {
+        {
+            let (app, label) = (app.clone(), label.to_string());
+            view.connect_load_failed(move |_, _, uri, error| {
+                if let Some(kind) = failure_kind(error) {
+                    let payload = json!({ "label": label, "url": uri, "kind": kind, "message": error.message() });
+                    emit(&app, LOAD_FAILED_EVENT, payload);
+                }
+                // Not handled: WebKit shows its error page.
+                false
+            });
+        }
         {
             let (app, label) = (app.clone(), label.to_string());
             view.connect_load_failed_with_tls_errors(move |view, uri, certificate, errors| {
@@ -286,8 +341,28 @@ pub mod webview2 {
     use webview2_com::{
         take_pwstr, BasicAuthenticationRequestedEventHandler,
         ClientCertificateRequestedEventHandler, Microsoft::Web::WebView2::Win32::*,
-        ServerCertificateErrorDetectedEventHandler,
+        NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
     };
+
+    /// What kind of failure a navigation's error status is, for
+    /// `did-fail-load`. None: not one to report here (cancelled, or a
+    /// certificate / authentication problem, which have their own events).
+    fn failure_kind(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<&'static str> {
+        Some(match status {
+            COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "name-not-resolved",
+            COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => "connection-refused",
+            COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "timed-out",
+            COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => "unreachable",
+            COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => "disconnected",
+            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => "connection-closed",
+            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => "connection-reset",
+            COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE
+            | COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED
+            | COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR
+            | COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN => "failed",
+            _ => return None,
+        })
+    }
     use windows::core::{Interface, HSTRING, PWSTR};
 
     enum Pending {
@@ -363,6 +438,34 @@ pub mod webview2 {
         let Ok(core) = (unsafe { webview.controller().CoreWebView2() }) else {
             return;
         };
+        {
+            let (app, label) = (app.clone(), label.to_string());
+            let handler = NavigationCompletedEventHandler::create(Box::new(
+                move |core, args| unsafe {
+                    let (Some(core), Some(args)) = (core, args) else {
+                        return Ok(());
+                    };
+                    let mut success = windows::core::BOOL::default();
+                    args.IsSuccess(&mut success)?;
+                    if success.as_bool() {
+                        return Ok(());
+                    }
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    args.WebErrorStatus(&mut status)?;
+                    if let Some(kind) = failure_kind(status) {
+                        let mut uri = PWSTR::null();
+                        core.Source(&mut uri)?;
+                        let payload = json!({ "label": label, "url": take_pwstr(uri), "kind": kind, "message": "" });
+                        emit(&app, LOAD_FAILED_EVENT, payload);
+                    }
+                    Ok(())
+                },
+            ));
+            let mut token = 0i64;
+            unsafe {
+                let _ = core.add_NavigationCompleted(&handler, &mut token);
+            }
+        }
         if let Ok(core14) = core.cast::<ICoreWebView2_14>() {
             let (app, label) = (app.clone(), label.to_string());
             let handler = ServerCertificateErrorDetectedEventHandler::create(Box::new(

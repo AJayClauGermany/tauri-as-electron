@@ -45,6 +45,9 @@ Everything tauri-electron needs in the hidden `electron-main` window (Electron's
 - `allow-web-request-respond`
 - `allow-tls-auth-respond`
 - `allow-set-trusted-renderer`
+- `allow-set-window-opacity`
+- `allow-file-icon`
+- `allow-resolve-host`
 
 ## Permission Table
 
@@ -649,6 +652,32 @@ Enables the download_url command without any pre-configured scope.
 <td>
 
 Denies the download_url command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-file-icon`
+
+</td>
+<td>
+
+Enables the file_icon command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-file-icon`
+
+</td>
+<td>
+
+Denies the file_icon command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1332,6 +1361,32 @@ Denies the pty_control command without any pre-configured scope.
 <tr>
 <td>
 
+`electron:allow-resolve-host`
+
+</td>
+<td>
+
+Enables the resolve_host command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-resolve-host`
+
+</td>
+<td>
+
+Denies the resolve_host command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `electron:allow-safe-storage-decrypt`
 
 </td>
@@ -1481,6 +1536,32 @@ Enables the set_window_config command without any pre-configured scope.
 <td>
 
 Denies the set_window_config command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-set-window-opacity`
+
+</td>
+<td>
+
+Enables the set_window_opacity command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-set-window-opacity`
+
+</td>
+<td>
+
+Denies the set_window_opacity command without any pre-configured scope.
 
 </td>
 </tr>

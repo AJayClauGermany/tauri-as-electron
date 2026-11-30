@@ -74,14 +74,16 @@ const MAIN_ONLY = {
   tls: 'node-tls',
   vm: null,
   worker_threads: null,
+  v8: null,
+  cluster: null,
+  inspector: null,
+  'inspector/promises': null,
 }
 
 /** Node built-ins that cannot exist in a webview, with the nearest replacement. */
 export const NODE_BUILTINS = {
   ...Object.fromEntries(Object.keys(MAIN_ONLY).map((name) => [name, null])),
-  v8: 'nothing',
   http2: 'net.fetch / https (HTTP/2 is negotiated there), or a Rust command',
-  cluster: 'nothing (there is one webview process)',
 }
 
 function unavailable(api, name, replacement) {
@@ -152,7 +154,7 @@ export function requireShim(id) {
   if (bare in NODE_BUILTINS) return nodeBuiltin(bare)
   throw new NotImplementedError(`require('${name}')`, {
     reason: 'unsupported',
-    hint: `tauri-electron provides require() only for electron, @electron/remote, keytar, better-sqlite3, sqlite3, node-pty and the Node built-ins it shims (path, process, events, url, and in the main process ${Object.keys(MAIN_ONLY).join(', ')}). Use import for other modules (Vite bundles them).`,
+    hint: `tauri-electron provides require() only for electron, @electron/remote, keytar, better-sqlite3, sqlite3, node-pty and the Node built-ins it shims (path, process, events, url, and in the main process ws and ${Object.keys(MAIN_ONLY).join(', ')}). Use import for other modules (Vite bundles them).`,
   })
 }
 

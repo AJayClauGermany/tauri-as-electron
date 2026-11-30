@@ -3,6 +3,7 @@ const { app, BrowserWindow } = require('electron')
 const path = require('node:path')
 const fs = require('fs')
 const v8 = require('v8')
+const http2 = require('http2')
 import { readFileSync } from 'node:fs'
 
 export const seen = {
@@ -12,7 +13,8 @@ export const seen = {
   file: __filename,
   fsType: typeof fs.readFileSync,
   namedType: typeof readFileSync,
-  stubType: typeof v8.getHeapStatistics,
+  v8Type: typeof v8.getHeapStatistics,
+  stubType: typeof http2.connect,
 }
 
 app.whenReady().then(() => new BrowserWindow().loadURL(MAIN_WINDOW_WEBPACK_ENTRY))

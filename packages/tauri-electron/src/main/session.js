@@ -16,7 +16,7 @@ import { bus } from '../internal/bus.js'
 import { NotImplementedError, MAIN_LABEL, report, warnOnce } from '../internal/runtime.js'
 import { native, hasNativePlugin } from '../internal/native.js'
 import { platform } from '../process.js'
-import { netFetch, setDefaultProxy, OWN_PROXY, VIA_SESSION } from './net.js'
+import { netFetch, resolveHost, setDefaultProxy, OWN_PROXY, VIA_SESSION } from './net.js'
 import { protocol } from './protocol.js'
 import { BrowserWindow, webContentsFromLabel, guests } from './browser-window.js'
 import { dialog } from './dialog.js'
@@ -271,6 +271,12 @@ export class Session extends EventEmitter {
   forceReloadProxyConfig() { return Promise.resolve() }
   closeAllConnections() { return Promise.resolve() }
   clearHostResolverCache() { return Promise.resolve() }
+  resolveHost(host, options) { return resolveHost(host, options) }
+  allowNTLMCredentialsForDomains() {}
+  clearSharedDictionaryCache() { return Promise.resolve() }
+  clearSharedDictionaryCacheForIsolationKey() { return Promise.resolve() }
+  getSharedDictionaryInfo() { return Promise.resolve([]) }
+  getSharedDictionaryUsageInfo() { return Promise.resolve([]) }
   clearAuthCache() { return Promise.resolve() }
   clearCache() { return Promise.resolve() }
   getCacheSize() { return Promise.resolve(0) }

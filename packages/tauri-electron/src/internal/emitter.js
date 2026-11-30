@@ -27,8 +27,26 @@ EventEmitter.prototype._added = function _added(name, listener) {
   this._newListener?.(name)
 }
 
+/**
+ * A `once` listener as Node registers it: a wrapper that removes itself and
+ * then calls the listener, carrying the original as `.listener`. It goes
+ * through `on()` / `removeListener()`, so classes that override those see
+ * it: a Readable starts flowing on `once('data')`, as on `on('data')`.
+ */
+function onceWrapper(target, name, listener) {
+  let fired = false
+  const wrapped = function (...args) {
+    if (fired) return undefined
+    fired = true
+    target.removeListener(name, wrapped)
+    return listener.apply(target, args)
+  }
+  wrapped.listener = listener
+  return wrapped
+}
+
 EventEmitter.prototype.on = function on(name, listener) {
-  this._added(name, listener)
+  this._added(name, listener?.listener ?? listener)
   this._list(name).push({ listener, once: false })
   return this
 }
@@ -38,27 +56,26 @@ EventEmitter.prototype.on = function on(name, listener) {
 EventEmitter.prototype.addListener = EventEmitter.prototype.on
 
 EventEmitter.prototype.prependListener = function prependListener(name, listener) {
-  this._added(name, listener)
+  this._added(name, listener?.listener ?? listener)
   this._list(name).unshift({ listener, once: false })
   return this
 }
 
 EventEmitter.prototype.once = function once(name, listener) {
-  this._added(name, listener)
-  this._list(name).push({ listener, once: true })
+  this.on(name, onceWrapper(this, name, listener))
   return this
 }
 
 EventEmitter.prototype.prependOnceListener = function prependOnceListener(name, listener) {
-  this._added(name, listener)
-  this._list(name).unshift({ listener, once: true })
+  this.prependListener(name, onceWrapper(this, name, listener))
   return this
 }
 
 EventEmitter.prototype.off = function off(name, listener) {
   const list = this._events.get(name)
   if (!list) return this
-  const index = list.findIndex((entry) => entry.listener === listener)
+  // The listener itself, or the wrapper once() made for it.
+  const index = list.findIndex((entry) => entry.listener === listener || entry.listener.listener === listener)
   if (index !== -1) list.splice(index, 1)
   if (list.length === 0) this._events.delete(name)
   return this
@@ -90,11 +107,12 @@ EventEmitter.prototype.listenerCount = function listenerCount(name) {
 }
 
 EventEmitter.prototype.listeners = function listeners(name) {
-  return (this._events.get(name) ?? []).map((entry) => entry.listener)
+  return (this._events.get(name) ?? []).map((entry) => entry.listener.listener ?? entry.listener)
 }
 
+/** Like listeners(), with the wrappers of once() listeners (calling one removes it). */
 EventEmitter.prototype.rawListeners = function rawListeners(name) {
-  return this.listeners(name)
+  return (this._events.get(name) ?? []).map((entry) => entry.listener)
 }
 
 EventEmitter.prototype.eventNames = function eventNames() {

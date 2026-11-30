@@ -124,14 +124,19 @@ describe('Node built-ins', () => {
   it('resolve to a stub module instead of failing the build', () => {
     const build = plugin({})
     const dev = plugin({}, { dev: true })
-    for (const id of ['v8', 'node:v8', 'cluster', 'node:http2']) {
+    for (const id of ['http2', 'node:http2', 'wasi', 'node:repl']) {
       const resolved = build.resolveId(id)
       expect(resolved).toContain(id.replace(/^node:/, ''))
       const stub = `nodeBuiltin(${JSON.stringify(id.replace(/^node:/, ''))})`
       expect(build.load(resolved)).toBe(`module.exports = require('tauri-electron/require').${stub}\n`)
       expect(dev.load(resolved)).toContain(`export default ${stub}`)
     }
-    expect(NODE_BUILTINS).toContain('v8')
+    expect(NODE_BUILTINS).toContain('http2')
+    // Shims now: aliased like the other built-ins, not stubbed.
+    for (const id of ['v8', 'node:v8', 'cluster', 'inspector', 'node:inspector/promises']) {
+      expect(NODE_BUILTINS).not.toContain(id.replace(/^node:/, ''))
+      expect(build.resolveId(id)).toBeNull()
+    }
     for (const id of ['child_process', 'zlib', 'assert', 'timers', 'net', 'dns/promises', 'tls', 'dgram', 'vm', 'worker_threads']) expect(NODE_BUILTINS).not.toContain(id)
   })
 
@@ -159,6 +164,9 @@ describe('Node built-ins', () => {
     expect(aliased('buffer/index.js')).toBeUndefined() // how buffer.js reaches the npm package
     expect(aliased('node:url')).toBe('tauri-electron/url')
     expect(aliased('electron/renderer')).toBe('tauri-electron')
+    // The `ws` package (bundlers would pick its browser build, a stub that throws); only the bare id.
+    expect(aliased('ws')).toBe('tauri-electron/ws')
+    expect(aliased('ws/lib/websocket.js')).toBeUndefined()
   })
 })
 

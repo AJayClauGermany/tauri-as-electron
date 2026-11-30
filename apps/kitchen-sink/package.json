@@ -17,7 +17,8 @@
   "dependencies": {
     "chokidar": "^4.0.3",
     "chokidar3": "npm:chokidar@^3.6.0",
-    "tauri-electron": "*"
+    "tauri-electron": "*",
+    "ws": "^8"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.0",

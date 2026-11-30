@@ -85,6 +85,13 @@ if (context) {
   })
 }
 
+/**
+ * Node's `worker_threads.markAsUncloneable(object)`: accepted, but not
+ * enforced. Posting the object still sends a copy, where Node throws a
+ * DataCloneError.
+ */
+export function markAsUncloneable() {}
+
 export function moveMessagePortToContext() {
   throw new NotImplementedError('worker_threads.moveMessagePortToContext', { reason: 'unsupported', hint: 'vm contexts here are iframes; post the port to code running there instead.' })
 }
@@ -542,6 +549,7 @@ const workerThreads = {
   receiveMessageOnPort,
   markAsUntransferable,
   isMarkedAsUntransferable,
+  markAsUncloneable,
   moveMessagePortToContext,
   postMessageToThread,
   setEnvironmentData,

@@ -65,6 +65,8 @@ describe('crypto', () => {
     expect(crypto.timingSafeEqual(Buffer.from('a'), Buffer.from('a'))).toBe(true)
     expect(() => crypto.timingSafeEqual(Buffer.from('a'), Buffer.from('ab'))).toThrow(RangeError)
     expect(await new Promise((resolve) => crypto.randomBytes(4, (e, b) => resolve(b.length)))).toBe(4)
-    expect(() => crypto.createCipheriv('aes-256-gcm')).toThrow(/crypto\.subtle/)
+    // Ciphers exist now (test/wave-d-crypto.test.js); what is still missing says so.
+    expect(() => crypto.createCipheriv('aes-256-gcm')).toThrow(expect.objectContaining({ code: 'ERR_INVALID_ARG_TYPE' }))
+    expect(() => new crypto.X509Certificate('')).toThrow(expect.objectContaining({ name: 'NotImplementedError', reason: 'unimplemented' }))
   })
 })

@@ -67,6 +67,33 @@ function failLoad(webContents, url, { name, code }) {
   for (const waiter of waiters) waiter.reject(error)
 }
 
+// What tauri-plugin-electron says of a failed load → Chromium's error.
+const LOAD_FAILURES = {
+  'name-not-resolved': ['net::ERR_NAME_NOT_RESOLVED', -105],
+  'connection-refused': ['net::ERR_CONNECTION_REFUSED', -102],
+  'connection-closed': ['net::ERR_CONNECTION_CLOSED', -100],
+  'connection-reset': ['net::ERR_CONNECTION_RESET', -101],
+  'timed-out': ['net::ERR_TIMED_OUT', -7],
+  unreachable: ['net::ERR_ADDRESS_UNREACHABLE', -109],
+  disconnected: ['net::ERR_INTERNET_DISCONNECTED', -106],
+  'file-not-found': ['net::ERR_FILE_NOT_FOUND', -6],
+  'unknown-scheme': ['net::ERR_UNKNOWN_URL_SCHEME', -302],
+  failed: ['net::ERR_FAILED', -2],
+}
+
+/**
+ * `tauri-electron:load-failed` `{ label, url, kind }`: a main-frame load that
+ * failed before any page arrived. `did-fail-load`, and `loadURL()` rejects;
+ * the webview's own error page that follows is not reported as a load.
+ */
+export function onLoadFailed({ label, url = '', kind }) {
+  const webContents = resolveContents(label) ?? null
+  if (!webContents) return
+  const [name, code] = LOAD_FAILURES[kind] ?? LOAD_FAILURES.failed
+  webContents._failedLoad = url
+  failLoad(webContents, url, { name, code })
+}
+
 /** Ask the session's setCertificateVerifyProc: 0, -2 or -3 (or another net error). */
 function verifyProc(session, request) {
   const proc = session?._handlers?.certificateVerify
@@ -177,5 +204,6 @@ export function listenTlsAuthEvents(webview, app) {
     webview.listen('tauri-electron:certificate-error', ({ payload }) => onCertificateError(payload, app)),
     webview.listen('tauri-electron:login', ({ payload }) => onLogin(payload, app)),
     webview.listen('tauri-electron:select-client-certificate', ({ payload }) => onSelectClientCertificate(payload, app)),
+    webview.listen('tauri-electron:load-failed', ({ payload }) => onLoadFailed(payload)),
   ])
 }

@@ -17,6 +17,7 @@ class NativeTheme extends EventEmitter {
     this.shouldUseInvertedColorScheme = false
     this.inForcedColorsMode = false
     this.prefersReducedTransparency = false
+    this.shouldDifferentiateWithoutColor = false
   }
 
   get shouldUseDarkColors() {

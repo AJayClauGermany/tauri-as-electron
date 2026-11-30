@@ -105,6 +105,7 @@ export class Tray extends EventEmitter {
   }
 
   closeContextMenu() {}
+  getGUID() { return null }
 
   setIgnoreDoubleClickEvents() {}
 

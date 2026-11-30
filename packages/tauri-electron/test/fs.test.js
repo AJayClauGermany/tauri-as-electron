@@ -193,8 +193,8 @@ describe('fs sync API', () => {
     expect(nodeThrows(() => fs.statSync('/x'))).toMatchObject({ reason: 'plugin' })
   })
 
-  it('leaves cp unimplemented, with a hint', () => {
-    expect(nodeThrows(() => fs.cpSync('/x'))).toMatchObject({ name: 'NotImplementedError', reason: 'unimplemented' })
+  it('leaves hard links unimplemented, with a hint', () => {
+    expect(nodeThrows(() => fs.linkSync('/x', '/y'))).toMatchObject({ name: 'NotImplementedError', reason: 'unimplemented' })
   })
 })
 

@@ -54,6 +54,10 @@
     "./diagnostics_channel": "./src/node/diagnostics-channel.js",
     "./tty": "./src/node/tty.js",
     "./domain": "./src/node/domain.js",
+    "./v8": "./src/node/v8.js",
+    "./cluster": "./src/node/cluster.js",
+    "./inspector": "./src/node/inspector.js",
+    "./inspector/promises": "./src/node/inspector-promises.js",
     "./net": "./src/node/net.js",
     "./tls": "./src/node/tls.js",
     "./dgram": "./src/node/dgram.js",
@@ -68,7 +72,8 @@
     "./keytar": "./src/native/keytar.js",
     "./better-sqlite3": "./src/native/better-sqlite3.js",
     "./sqlite3": "./src/native/sqlite3.js",
-    "./node-pty": "./src/native/node-pty.js"
+    "./node-pty": "./src/native/node-pty.js",
+    "./ws": "./src/native/ws.js"
   },
   "bin": {
     "tauri-electron-node-sidecar": "./bundler/node-sidecar.mjs"
@@ -84,6 +89,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
     "@tauri-apps/api": "^2.12.0",
     "@tauri-apps/plugin-autostart": "^2.7.0",
@@ -107,6 +114,7 @@
     "@rspack/core": "^2.3.2",
     "html-webpack-plugin": "^5.6.8",
     "vitest": "^5.1.0",
-    "webpack": "^5.112.2"
+    "webpack": "^5.112.2",
+    "ws": "^8.23.1"
   }
 }

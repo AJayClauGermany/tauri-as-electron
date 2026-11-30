@@ -9,6 +9,7 @@
  *    and `@electron/remote` (`/main`, `/renderer`) to its remote-module shim,
  *    `keytar`, `better-sqlite3`, `sqlite3` and `node-pty` to versions on
  *    tauri-plugin-electron's `keytar` / `sqlite` / `pty` features,
+ *    `ws` to an implementation on the `net` / `tls` shims,
  *    and `path` / `node:path` to a browser-safe implementation,
  *  - aliases the Node built-ins it implements (`path`, `process`, `events`,
  *    `url`, `buffer`, `util`, `stream`, `crypto`, `http`, `zlib`, …, and `fs`,
@@ -233,7 +234,9 @@ export default function tauriElectron(options = {}) {
         envPrefix: ['VITE_', 'TAURI_ENV_'],
         server: { watch: { ignored: ['**/src-tauri/**'] } },
         build: {
-          target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
+          // safari14: the first WebKit with BigInt, which crypto's RSA, elliptic
+          // curves and Diffie-Hellman are written with (macOS 11, WebKitGTK 2.30).
+          target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari14',
           minify: !process.env.TAURI_ENV_DEBUG,
           // The trusted-origins script is one file: its map inline in development, none in a build.
           sourcemap: nested ? (nested.dev ? 'inline' : false) : Boolean(process.env.TAURI_ENV_DEBUG),

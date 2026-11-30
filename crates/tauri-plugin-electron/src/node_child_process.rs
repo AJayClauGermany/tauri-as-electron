@@ -145,6 +145,39 @@ impl SpawnOptions {
     }
 }
 
+/// `process.kill(pid, signal)`: like kill(2), `pid` may be 0 or negative (a
+/// process group) on Unix, and signal 0 only tests that the process exists.
+pub(crate) fn signal_pid(pid: i64, signal: i32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill(2) has no memory preconditions.
+        if unsafe { libc::kill(pid as libc::pid_t, signal) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        if pid <= 0 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        if signal != 0 {
+            return signal_process(pid as u32, signal);
+        }
+        // Signal 0: does the process exist? tasklist prints its row, or a
+        // sentence without the pid.
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .stderr(Stdio::null())
+            .output()?;
+        if String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")) {
+            Ok(())
+        } else {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        }
+    }
+}
+
 fn signal_process(pid: u32, signal: i32) -> io::Result<()> {
     #[cfg(unix)]
     {
