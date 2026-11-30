@@ -62,10 +62,16 @@ async function withWindow(fn, webPreferences = {}) {
 /** Saves the next download of `ses` in a temporary folder; resolves with { item, state, file }. */
 function nextDownload(ses) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitchen-wave-b-'))
-  return waitFor(ses, 'will-download').then(([, item]) => {
-    const file = path.join(dir, item.getFilename())
-    item.setSavePath(file)
-    return waitFor(item, 'done', 15000).then(([, state]) => ({ item, state, file, dir }))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timed out waiting for 'will-download'")), 10000)
+    // The save path is set inside the handler, as Electron needs it: once the
+    // handler returns without one, a save dialog asks.
+    ses.once('will-download', (_event, item) => {
+      clearTimeout(timer)
+      const file = path.join(dir, item.getFilename())
+      item.setSavePath(file)
+      waitFor(item, 'done', 15000).then(([, state]) => resolve({ item, state, file, dir }), reject)
+    })
   })
 }
 

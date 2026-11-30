@@ -368,13 +368,7 @@ mod imp {
         let visible = extras.visible.unwrap_or(true);
         app.state::<permissions::Permissions>()
             .set_handler(&label, extras.permission_handler);
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        ))]
+        #[cfg(wry_gtk)]
         crate::windows::linux_proxy::before_create(app, &options, extras.proxy_configured);
         let absolute = {
             let mut views = state(app);
@@ -396,13 +390,7 @@ mod imp {
         if let Some(script) = crate::trusted_origins::script(app) {
             builder = builder.initialization_script(script.to_string());
         }
-        #[cfg(not(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        )))]
+        #[cfg(not(wry_gtk))]
         let builder = builder
             .on_download(crate::downloads::on_download)
             .on_permission_request(permissions::on_permission_request);
@@ -423,17 +411,12 @@ mod imp {
         crate::tls_auth::attach(app, &view, &label);
         crate::display_media::attach(app, &view, &label);
         let shown = visible && !absolute.is_empty();
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        ))]
+        #[cfg(wry_gtk)]
         {
             let handle = app.clone();
             let name = label.clone();
             view.with_webview(move |webview| {
+                let Some(webview) = crate::runtime::wry(&webview) else { return };
                 let inner = webview.inner();
                 crate::downloads::gtk::attach(&handle, &inner, &name);
                 permissions::gtk::attach(&handle, &inner, &name);
@@ -441,13 +424,7 @@ mod imp {
             })
             .map_err(error)?;
         }
-        #[cfg(not(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        )))]
+        #[cfg(not(wry_gtk))]
         if !shown {
             view.hide().map_err(error)?;
         }
@@ -477,25 +454,13 @@ mod imp {
                     }
                     gone
                 };
-                #[cfg(any(
-                    target_os = "linux",
-                    target_os = "dragonfly",
-                    target_os = "freebsd",
-                    target_os = "netbsd",
-                    target_os = "openbsd"
-                ))]
+                #[cfg(wry_gtk)]
                 let _ = handle.run_on_main_thread(move || {
                     for name in gone {
                         super::gtk_overlay::forget(&name);
                     }
                 });
-                #[cfg(not(any(
-                    target_os = "linux",
-                    target_os = "dragonfly",
-                    target_os = "freebsd",
-                    target_os = "netbsd",
-                    target_os = "openbsd"
-                )))]
+                #[cfg(not(wry_gtk))]
                 let _ = gone;
             }
         });
@@ -518,25 +483,13 @@ mod imp {
             let Some(view) = app.get_webview(&label) else {
                 continue;
             };
-            #[cfg(any(
-                target_os = "linux",
-                target_os = "dragonfly",
-                target_os = "freebsd",
-                target_os = "netbsd",
-                target_os = "openbsd"
-            ))]
+            #[cfg(wry_gtk)]
             {
                 let _ = view;
                 app.run_on_main_thread(move || super::gtk_overlay::set(&label, rect, shown))
                     .map_err(error)?;
             }
-            #[cfg(not(any(
-                target_os = "linux",
-                target_os = "dragonfly",
-                target_os = "freebsd",
-                target_os = "netbsd",
-                target_os = "openbsd"
-            )))]
+            #[cfg(not(wry_gtk))]
             {
                 let _ = label;
                 if shown {
@@ -582,13 +535,7 @@ mod imp {
                         guest.window = window.to_string();
                     }
                 }
-                #[cfg(any(
-                    target_os = "linux",
-                    target_os = "dragonfly",
-                    target_os = "freebsd",
-                    target_os = "netbsd",
-                    target_os = "openbsd"
-                ))]
+                #[cfg(wry_gtk)]
                 for name in moved {
                     // Reparented into the new window's box: back into an overlay.
                     let Some(moved_view) = app.get_webview(&name) else {
@@ -602,6 +549,7 @@ mod imp {
                     };
                     moved_view
                         .with_webview(move |webview| {
+                            let Some(webview) = crate::runtime::wry(&webview) else { return };
                             super::gtk_overlay::place(&name, &webview.inner(), rect, shown)
                         })
                         .map_err(error)?;
@@ -627,13 +575,7 @@ mod imp {
             apply(app, &subtree)?;
         }
         if update.top {
-            #[cfg(any(
-                target_os = "linux",
-                target_os = "dragonfly",
-                target_os = "freebsd",
-                target_os = "netbsd",
-                target_os = "openbsd"
-            ))]
+            #[cfg(wry_gtk)]
             {
                 let name = label.to_string();
                 app.run_on_main_thread(move || super::gtk_overlay::raise(&name))
@@ -663,13 +605,7 @@ mod imp {
             gone
         };
         for name in gone {
-            #[cfg(any(
-                target_os = "linux",
-                target_os = "dragonfly",
-                target_os = "freebsd",
-                target_os = "netbsd",
-                target_os = "openbsd"
-            ))]
+            #[cfg(wry_gtk)]
             {
                 let forget = name.clone();
                 let _ = app.run_on_main_thread(move || super::gtk_overlay::forget(&forget));
@@ -771,17 +707,7 @@ mod imp {
 /// whose window clips the views to the content area) that takes its place in
 /// the box; every view is then an overlay child placed at its rectangle by the
 /// overlay's `get-child-position` signal. Main thread only.
-#[cfg(all(
-    desktop,
-    feature = "child-webviews",
-    any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )
-))]
+#[cfg(all( desktop, feature = "child-webviews", wry_gtk ))]
 pub mod gtk_overlay {
     use std::{cell::RefCell, collections::HashMap};
 

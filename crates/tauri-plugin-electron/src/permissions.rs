@@ -149,13 +149,7 @@ pub fn electron_name(
     }
 }
 
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-)))]
+#[cfg(not(wry_gtk))]
 pub fn on_permission_request<R: Runtime>(
     webview: tauri::Webview<R>,
     kind: tauri::webview::PermissionKind,
@@ -190,13 +184,7 @@ pub fn on_permission_request<R: Runtime>(
 
 // --- Linux: WebKitGTK, answered asynchronously --------------------------------------------------
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
+#[cfg(wry_gtk)]
 pub mod gtk {
     use super::*;
     use std::cell::RefCell;
@@ -296,15 +284,9 @@ pub fn respond<R: Runtime>(
             .remember(label, &origin(url), permission, granted);
         return;
     }
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
+    #[cfg(wry_gtk)]
     let _ = app.run_on_main_thread(move || gtk::answer(id, granted));
-    #[cfg(windows)]
+    #[cfg(wry_webview2)]
     let _ = app.run_on_main_thread(move || crate::display_media::answer(id, granted));
     let _ = (label, url, permission);
 }

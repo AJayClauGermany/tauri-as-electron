@@ -36,24 +36,12 @@ pub async fn create_window<R: Runtime>(
     let label = options.label.clone();
     app.state::<permissions::Permissions>()
         .set_handler(&label, extras.permission_handler);
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
+    #[cfg(wry_gtk)]
     linux_proxy::before_create(&app, &options, extras.proxy_configured);
     let builder = WebviewWindowBuilder::from_config(&app, &options).map_err(|e| e.to_string())?;
     // The bootstrap and preload for pages of trusted origins (trusted_origins.rs).
     let builder = crate::trusted_origins::initialization_script(&app, builder);
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
+    #[cfg(not(wry_gtk))]
     let builder = builder
         .on_download(downloads::on_download)
         .on_permission_request(permissions::on_permission_request);
@@ -62,17 +50,12 @@ pub async fn create_window<R: Runtime>(
     crate::display_media::attach(&app, window.as_ref(), &label);
     web_request::attach(&app, window.as_ref(), &label, &extras.web_request);
     tls_auth::attach(&app, window.as_ref(), &label);
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
+    #[cfg(wry_gtk)]
     {
         let handle = app.clone();
         window
             .with_webview(move |webview| {
+                let Some(webview) = crate::runtime::wry(&webview) else { return };
                 let view = webview.inner();
                 downloads::gtk::attach(&handle, &view, &label);
                 permissions::gtk::attach(&handle, &view, &label);
@@ -93,13 +76,7 @@ pub async fn create_window<R: Runtime>(
 /// created and never unsets it; a window whose session chose no proxy
 /// (`setProxy` to direct) puts the context back on the system settings,
 /// while a window of a session that never called `setProxy` leaves it as it is.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
+#[cfg(wry_gtk)]
 pub(crate) mod linux_proxy {
     use std::{
         sync::atomic::{AtomicBool, Ordering},
@@ -128,6 +105,7 @@ pub(crate) mod linux_proxy {
         };
         let (done, wait) = std::sync::mpsc::channel();
         let sent = main.with_webview(move |webview| {
+            let Some(webview) = crate::runtime::wry(&webview) else { return };
             if let Some(manager) = webview
                 .inner()
                 .context()

@@ -30,6 +30,7 @@ import { toNativeSchemeUrl } from './protocol.js'
 import { createWebviewWindow } from './native-window.js'
 import { downloadURL } from './downloads.js'
 import { printToPDF, capturePage } from './capture.js'
+import { Debugger } from './debugger.js'
 import { trustedOriginOf, registerTrustedRenderer, trustedRendererRegistered } from './trusted-origins.js'
 
 const windows = new Map()
@@ -234,16 +235,7 @@ export class WebContents extends EventEmitter {
     this.hostWebContents = null
     this.devToolsWebContents = null
     this.opener = null
-    this.debugger = {
-      attach() { throw new NotImplementedError('webContents.debugger.attach', { reason: 'unsupported', hint: 'The Chrome DevTools Protocol is not reachable from a Tauri webview.' }) },
-      detach() {},
-      isAttached: () => false,
-      sendCommand: () => Promise.reject(new NotImplementedError('webContents.debugger.sendCommand', { reason: 'unsupported' })),
-      on() { return this },
-      once() { return this },
-      removeListener() { return this },
-      off() { return this },
-    }
+    this.debugger = new Debugger(this)
     contentsById.set(this.id, this)
     // When the main process starts listening for a page-side event, tell the page.
     this._newListener = (name) => {
@@ -1127,6 +1119,7 @@ export class BrowserWindow extends EventEmitter {
     if (this._destroyed) return
     this._destroyed = true
     clearTimeout(this._syntheticLoad)
+    this.webContents.debugger._detached('target closed')
     this.webContents._pageEnded()
     windows.delete(this.id)
     contentsById.delete(this.id)

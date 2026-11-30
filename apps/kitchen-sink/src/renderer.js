@@ -104,6 +104,17 @@ function render() {
   document.querySelector('#summary').textContent = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(' · ')
 }
 
+// See CHECK_TIMEOUT in main.js.
+const CHECK_TIMEOUT = Number(import.meta.env?.VITE_KITCHEN_CHECK_TIMEOUT || 0)
+function limited(promise) {
+  if (!CHECK_TIMEOUT) return promise
+  let timer
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`no result after ${CHECK_TIMEOUT / 1000} s`)), CHECK_TIMEOUT)
+  })
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
+
 async function run(id) {
   const entry = state.get(id)
   entry.status = 'pending'
@@ -114,7 +125,7 @@ async function run(id) {
   } else {
     if (smoke) kitchen.progress({ id, status: 'running' })
     try {
-      const value = await rendererChecks.find((c) => c.id === id).run()
+      const value = await limited(Promise.resolve().then(() => rendererChecks.find((c) => c.id === id).run()))
       Object.assign(entry, { status: 'pass', detail: typeof value === 'string' ? value : JSON.stringify(value) })
     } catch (error) {
       const unsupported = error?.name === 'NotImplementedError' || /is not (implemented|supported) /.test(error?.message)

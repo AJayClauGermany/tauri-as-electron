@@ -62,6 +62,9 @@ describe('printToPDF options', () => {
       marginLeft: 0.4,
       marginRight: 0.4,
       pageRanges: [],
+      preferCSSPageSize: false,
+      generateTaggedPDF: false,
+      generateDocumentOutline: false,
     })
   })
 

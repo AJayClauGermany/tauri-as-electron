@@ -206,7 +206,13 @@ export function onDownloadEvent(payload) {
       return item
     }
     // `failed`: the transfer failed before any response; 'done' (interrupted) follows.
-    if (!item._savePath && !item._done && !payload.failed) askForSavePath(item, webContents)
+    // Asked a turn later: a handler that sets the save path or cancels the item
+    // right after the event (in a promise callback, say) gets no stray dialog.
+    if (!payload.failed) {
+      setTimeout(() => {
+        if (!item._savePath && !item._done) askForSavePath(item, webContents)
+      }, 0)
+    }
     return item
   }
   const item = items.get(payload.id)

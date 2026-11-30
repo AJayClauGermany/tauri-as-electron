@@ -32,7 +32,8 @@ serde_json = "1"
 # Until tauri-electron is published, a copy outside this repository should use
 # `git = "https://github.com/AJayClauGermany/tauri-as-electron"` instead of `path`
 # (the scaffolder, `npx github:AJayClauGermany/tauri-as-electron my-app`, does that).
-tauri-plugin-electron = { path = "../../../crates/tauri-plugin-electron", features = [
+tauri-plugin-electron = { path = "../../../crates/tauri-plugin-electron", default-features = false, features = [
+  "electron-defaults",  # the modules Electron has out of the box (see the comment above)
   "node-fs",            # fs, fs/promises: file access from the main process
   "node-os",            # os: host, user, memory, CPUs, network interfaces
   "node-child-process", # child_process (also fork, utilityProcess): runs arbitrary commands; delete to disable
@@ -43,3 +44,12 @@ tauri-plugin-electron = { path = "../../../crates/tauri-plugin-electron", featur
   # "sqlite",           # better-sqlite3 / sqlite3: SQLite compiled in (needs a C compiler)
   # "pty",              # node-pty: pseudo-terminals; runs arbitrary programs
 ] }
+
+# experimental/cef: the webview runtime. `wry` is the system webview (WebKitGTK,
+# WKWebView, WebView2); `cef` bundles Chromium instead:
+#   npm run tauri build -- --no-default-features --features cef
+# (after `node scripts/fetch-cef.mjs`; see docs/CEF.md of tauri-as-electron).
+[features]
+default = ["wry"]
+wry = ["tauri-plugin-electron/wry"]
+cef = ["tauri-plugin-electron/cef"]

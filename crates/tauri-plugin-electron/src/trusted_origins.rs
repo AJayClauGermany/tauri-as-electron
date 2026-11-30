@@ -328,7 +328,7 @@ pub fn find<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<TrustedOrigin
 /// ordinary loopback name any local server can answer on, so it does not count.
 pub(crate) fn is_scheme_url(scheme: &str, url: &Url) -> bool {
     url.scheme() == scheme
-        || (cfg!(any(windows, target_os = "android"))
+        || (crate::runtime::HTTP_SCHEMES
             && matches!(url.scheme(), "http" | "https")
             && url.port().is_none()
             && url
@@ -512,10 +512,10 @@ mod tests {
         ));
         // http(s)://<scheme>.localhost is the scheme only where WebView2 / Android serve it so.
         let windows_form = is_scheme_page(&schemes, &url("http://app.localhost/"));
-        assert_eq!(windows_form, cfg!(any(windows, target_os = "android")));
+        assert_eq!(windows_form, crate::runtime::HTTP_SCHEMES);
         assert_eq!(
             is_scheme_url("tauri", &url("https://tauri.localhost/")),
-            cfg!(any(windows, target_os = "android"))
+            crate::runtime::HTTP_SCHEMES
         );
         assert!(!is_scheme_url(
             "tauri",
@@ -680,7 +680,7 @@ mod tests {
         // WebView2's form of the scheme (Windows only; a server elsewhere).
         assert_eq!(
             is_scheme_page(&schemes, &url("http://kitchen.localhost/page.html")),
-            cfg!(any(windows, target_os = "android"))
+            crate::runtime::HTTP_SCHEMES
         );
         assert!(!is_scheme_page(&schemes, &url("http://other.localhost/")));
         assert!(!is_scheme_page(&schemes, &url("http://127.0.0.1/")));

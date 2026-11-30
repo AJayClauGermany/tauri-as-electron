@@ -54,3 +54,10 @@ npm run build   # tauri build
   at GitHub instead (`github:AJayClauGermany/tauri-as-electron` and
   `git = "https://github.com/AJayClauGermany/tauri-as-electron"`); add
   `#<tag>` / `tag = "<tag>"` to pin.
+- **experimental/cef branch:** the copy points at this branch and carries a
+  `[patch.crates-io]` section that puts Tauri and its plugins on the
+  revisions of Tauri's CEF work (the template takes it from the workspace
+  root). The `wry` / `cef` features at the end of `src-tauri/Cargo.toml` pick
+  the webview runtime: the system webview by default, bundled Chromium with
+  `-- --features cef -- --no-default-features` after `tauri build`. See
+  [docs/CEF.md](../../docs/CEF.md).

@@ -1,5 +1,11 @@
 # tauri-as-electron
 
+> **This is the `experimental/cef` branch.** It adds an opt-in Chromium (CEF)
+> runtime next to the system webview and builds on an unreleased alpha of
+> Tauri, so it is not merged into `main`: see [docs/CEF.md](docs/CEF.md) for
+> what that adds, what does not work on it yet, and how to try it. For the
+> stable project, use [`main`](https://github.com/AJayClauGermany/tauri-as-electron).
+
 Run Electron-style apps on [Tauri v2](https://v2.tauri.app) by treating
 [Electron's API](https://www.electronjs.org/docs/latest/api/app) as the
 interface and implementing it on top of Tauri and its official plugins.
@@ -32,6 +38,7 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 | [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md) | What is implemented, partial, or missing, and the behavioural differences. |
 | [`docs/TARGET-APPS.md`](docs/TARGET-APPS.md) | The Electron APIs VS Code and GitHub Desktop rely on, and where each one stands. |
 | [`docs/APP-SURVEY.md`](docs/APP-SURVEY.md) | How 30 open-source Electron apps use Electron, what blocks each of them, and the scripts behind it ([`scripts/survey`](scripts/survey)). |
+| [`docs/CEF.md`](docs/CEF.md) | This branch: the experimental CEF runtime (bundled Chromium instead of the system webview). |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ranked checklist of what to build next, from that survey. |
 
 No UI framework is assumed: the template and kitchen sink are plain HTML,

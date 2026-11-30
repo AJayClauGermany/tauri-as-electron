@@ -59,6 +59,8 @@ const COMMANDS: &[&str] = &[
     "view_close",
     "print_to_pdf",
     "capture_page",
+    "debugger_attach",
+    "debugger_send",
     "desktop_sources",
     "keytar",
     "sqlite",
@@ -72,6 +74,26 @@ const COMMANDS: &[&str] = &[
 
 fn main() {
     tauri_plugin::Builder::new(COMMANDS).build();
+
+    // The code that reaches into the system webview only exists when the wry
+    // runtime is compiled in (feature `wry`); name each platform's case once.
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let wry = std::env::var_os("CARGO_FEATURE_WRY").is_some();
+    println!("cargo:rustc-check-cfg=cfg(wry_gtk, wry_webview2, wry_wkwebview)");
+    if wry {
+        match os.as_str() {
+            "linux" | "dragonfly" | "freebsd" | "netbsd" | "openbsd" => println!("cargo:rustc-cfg=wry_gtk"),
+            "windows" => println!("cargo:rustc-cfg=wry_webview2"),
+            "macos" => println!("cargo:rustc-cfg=wry_wkwebview"),
+            _ => {}
+        }
+    }
+    // tauri-build finds the CEF runtime through the links metadata of the app's
+    // direct dependencies; the runtime is this crate's dependency, so pass it on
+    // (the app's build.rs puts it back, like the plugin metadata below).
+    if let Ok(runtime) = std::env::var("DEP_TAURI_RUNTIME_CEF_RUNTIME") {
+        println!("cargo:FORWARD_RUNTIME_CEF=DEP_TAURI_RUNTIME_CEF_RUNTIME={runtime}");
+    }
 
     // Tauri discovers plugin permissions through Cargo `links` metadata
     // (`DEP_TAURI_PLUGIN_<NAME>_*`), which only reaches *direct* dependents.

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const script = path.join(repo, 'scripts/create-app.mjs')
-const { toPackageName, toIdentifier, dependencySpecs, findPreload, detectBundler, guessSources, bundlerConfig } = await import(script)
+const { cargoPatchSection, DEFAULT_REF, toPackageName, toIdentifier, dependencySpecs, findPreload, detectBundler, guessSources, bundlerConfig } = await import(script)
 
 const read = (dir, file) => fs.readFileSync(path.join(dir, file), 'utf8')
 const json = (dir, file) => JSON.parse(read(dir, file))
@@ -24,11 +24,19 @@ describe('create-tauri-electron-app helpers', () => {
     expect(toIdentifier('my.app')).toBe('com.example.my-app')
   })
 
+  it("carries the workspace's [patch.crates-io] section for Tauri's CEF revisions", () => {
+    const root = fs.readFileSync(path.join(repo, 'Cargo.toml'), 'utf8')
+    expect(root.slice(root.lastIndexOf('[patch.crates-io]'))).toBe(cargoPatchSection())
+  })
+
   it('points both dependencies at GitHub, pinned the same way', () => {
+    // experimental/cef: without --ref, this branch (main has no CEF runtime).
+    expect(DEFAULT_REF).toBe('experimental/cef')
     expect(dependencySpecs({}, '/x')).toEqual({
-      npm: 'github:AJayClauGermany/tauri-as-electron',
-      cargo: '{ git = "https://github.com/AJayClauGermany/tauri-as-electron" }',
+      npm: 'github:AJayClauGermany/tauri-as-electron#experimental/cef',
+      cargo: '{ git = "https://github.com/AJayClauGermany/tauri-as-electron", branch = "experimental/cef" }',
     })
+    expect(dependencySpecs({ ref: undefined }, '/x').npm).toContain('#experimental/cef')
     expect(dependencySpecs({ ref: 'v0.2.0' }, '/x').cargo).toContain('tag = "v0.2.0"')
     expect(dependencySpecs({ ref: 'v0.2.0' }, '/x').npm).toBe('github:AJayClauGermany/tauri-as-electron#v0.2.0')
     expect(dependencySpecs({ ref: 'next' }, '/x').cargo).toContain('branch = "next"')
@@ -59,12 +67,15 @@ describe('create-tauri-electron-app', () => {
     execFileSync('node', [script, dir, '--identifier', 'org.test.hello'], { stdio: 'pipe' })
     const pkg = json(dir, 'package.json')
     expect(pkg.name).toBe('hello-world')
-    expect(pkg.dependencies['tauri-electron']).toBe('github:AJayClauGermany/tauri-as-electron')
+    expect(pkg.dependencies['tauri-electron']).toBe('github:AJayClauGermany/tauri-as-electron#experimental/cef')
     expect(json(dir, 'src-tauri/tauri.conf.json')).toMatchObject({ productName: 'hello-world', identifier: 'org.test.hello' })
     const cargo = read(dir, 'src-tauri/Cargo.toml')
     expect(cargo).toContain('name = "hello-world"')
     expect(cargo).toContain('name = "hello_world_lib"')
-    expect(cargo).toMatch(/^tauri-plugin-electron = \{ git = "https:\/\/github.com\/AJayClauGermany\/tauri-as-electron", features = \[$/m)
+    expect(cargo).toMatch(/^tauri-plugin-electron = \{ git = "https:\/\/github.com\/AJayClauGermany\/tauri-as-electron", branch = "experimental\/cef", default-features = false, features = \[$/m)
+    // On its own the app carries the patch and picks the runtime with its features.
+    expect(cargo.endsWith(cargoPatchSection())).toBe(true)
+    expect(cargo).toContain('cef = ["tauri-plugin-electron/cef"]')
     // The native access the app has, one line each.
     for (const feature of ['node-fs', 'node-os', 'node-child-process', 'node-net', 'node-tls']) expect(cargo).toMatch(new RegExp(`^ {2}"${feature}", +# `, 'm'))
     expect(cargo).not.toContain('path = "../../../crates')
@@ -94,7 +105,7 @@ describe('create-tauri-electron-app', () => {
     expect(read(dir, 'src/index.js')).toContain("require('electron')")
     expect(read(dir, 'electron-main.html')).toContain('src="/src/index.js"')
     expect(read(dir, 'vite.config.mjs')).toContain("preload: 'src/preload.js'")
-    expect(read(dir, 'src-tauri/Cargo.toml')).toContain('tag = "v1.0.0", features = [')
+    expect(read(dir, 'src-tauri/Cargo.toml')).toContain('tag = "v1.0.0", default-features = false, features = [')
     expect(json(dir, 'src-tauri/tauri.conf.json')).toMatchObject({ productName: 'Legacy', identifier: 'com.legacy.app', version: '2.0.0' })
     expect(read(dir, '.gitignore').split('\n')).toEqual(expect.arrayContaining(['node_modules', 'dist/', 'src-tauri/target/']))
 

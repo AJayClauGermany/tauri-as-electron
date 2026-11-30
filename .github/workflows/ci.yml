@@ -22,10 +22,9 @@ jobs:
       - run: npm ci
       - name: Unit tests
         run: npm test
-      - name: tauri-plugin-electron compiles with all / no optional features
-        run: |
-          cargo check -p tauri-plugin-electron --all-features
-          cargo check -p tauri-plugin-electron --no-default-features
+      # (--all-features includes `cef` and needs the CEF binaries: the cef job checks it.)
+      - name: tauri-plugin-electron compiles without optional features
+        run: cargo check -p tauri-plugin-electron --no-default-features
       - name: Kitchen sink on Tauri (build + automatic checks)
         run: npm run kitchen-sink:smoke
       - name: Template builds
@@ -41,3 +40,37 @@ jobs:
           npm install
           npx vite build
           test -f dist/electron-main.html
+
+  # experimental/cef: the same kitchen sink on bundled Chromium (docs/CEF.md).
+  cef:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: cef
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev xvfb cmake ninja-build libxkbcommon-x11-0
+      - name: CEF binaries (cached per Cargo.lock)
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: node scripts/fetch-cef.mjs
+      - run: echo "CEF_PATH=$HOME/.local/share/cef" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: tauri-plugin-electron compiles with all features, and its tests pass on CEF
+        run: |
+          cargo check -p tauri-plugin-electron --all-features
+          cargo test -p tauri-plugin-electron --no-default-features --features cef,electron-defaults
+      - name: Kitchen sink on CEF (build + automatic checks, known failures allowed)
+        run: npm run kitchen-sink:smoke:cef
+        env:
+          KITCHEN_CEF_NO_SANDBOX: "1"

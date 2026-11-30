@@ -107,7 +107,7 @@ pub fn open<R: Runtime>(
     );
     let path = format!("message-box/{}", percent_encode(&id));
     // Tauri serves custom schemes as http://<scheme>.localhost on Windows and Android.
-    let url = if cfg!(any(windows, target_os = "android")) {
+    let url = if crate::runtime::HTTP_SCHEMES {
         format!("http://{}.localhost/{path}", crate::BRIDGE_SCHEME)
     } else {
         format!("{}://localhost/{path}", crate::BRIDGE_SCHEME)

@@ -29,7 +29,7 @@ Options:
   --name <name>           package and crate name           (default: the directory name)
   --product-name <name>   app / window title               (default: the name)
   --identifier <id>       reverse-DNS app id               (default: com.example.<name>)
-  --ref <branch|tag|sha>  pin tauri-electron and tauri-plugin-electron to a git ref (default: main)
+  --ref <branch|tag|sha>  pin tauri-electron and tauri-plugin-electron to a git ref (default: experimental/cef, this branch)
   --local <path>          use a local checkout of tauri-as-electron instead of GitHub
   --bundler <name>        with --into: vite, webpack or rspack  (default: detected from package.json)
   --force                 overwrite files that already exist
@@ -91,8 +91,28 @@ export function toIdentifier(name) {
 
 // --- dependency specs ------------------------------------------------------------------
 
+// --- experimental/cef ------------------------------------------------------------------
+// This branch builds on Tauri's unreleased CEF work, so an app needs the branch
+// of this repository and the same [patch.crates-io] section as its root
+// Cargo.toml (a test keeps the two in step).
+export const DEFAULT_REF = 'experimental/cef'
+const TAURI_SOURCE = 'git = "https://github.com/tauri-apps/tauri", tag = "tauri-cef-v3.0.0-alpha.27"'
+const PLUGINS_SOURCE = 'git = "https://github.com/tauri-apps/plugins-workspace", rev = "835adce473e8f059f6ba84660dd07bcb19fb9030"'
+const TAURI_CRATES = ['tauri', 'tauri-build', 'tauri-plugin', 'tauri-utils', 'tauri-runtime', 'tauri-runtime-wry', 'tauri-runtime-cef', 'tauri-macros', 'tauri-codegen']
+const PLUGIN_CRATES = ['os', 'process', 'dialog', 'fs', 'clipboard-manager', 'notification', 'opener', 'http', 'deep-link', 'global-shortcut', 'autostart', 'single-instance', 'updater']
+
+/** The [patch.crates-io] section that puts Tauri and its plugins on their CEF revisions. */
+export function cargoPatchSection() {
+  return [
+    '[patch.crates-io]',
+    ...TAURI_CRATES.map((name) => `${name} = { ${TAURI_SOURCE} }`),
+    ...PLUGIN_CRATES.map((name) => `tauri-plugin-${name} = { ${PLUGINS_SOURCE} }`),
+    '',
+  ].join('\n')
+}
+
 /** The `tauri-electron` npm dependency and the `tauri-plugin-electron` Cargo dependency. */
-export function dependencySpecs({ ref, local }, appDir) {
+export function dependencySpecs({ ref = DEFAULT_REF, local }, appDir) {
   if (local) {
     const crate = path.join(local, 'crates/tauri-plugin-electron')
     if (!fs.existsSync(path.join(crate, 'Cargo.toml'))) fail(`${local} does not look like a tauri-as-electron checkout`)
@@ -191,6 +211,9 @@ function configureTauri(appDir, { name, productName, identifier, version, specs 
     // Keeps the rest of the entry (the explicit `features = [...]` list).
     [/^tauri-plugin-electron = \{ path = "[^"]*"/m, `tauri-plugin-electron = { ${specs.cargo.slice(2, -2)}`],
     [/^# Until tauri-electron is published.*\n(#.*\n)*/m, ''],
+    // The template is a workspace member of tauri-as-electron and takes the patch
+    // from its root; on its own the app carries it.
+    [/$(?![\s\S])/, `\n# experimental/cef: Tauri and its plugins at the revisions of Tauri's CEF work.\n${cargoPatchSection()}`],
   ])
   replaceInFile(path.join(tauriDir, 'src/main.rs'), [[/tauri_electron_app_lib::run\(\)/, `${crate}_lib::run()`]])
 

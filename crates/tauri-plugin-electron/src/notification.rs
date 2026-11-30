@@ -13,9 +13,8 @@ use std::{
 };
 
 use serde::Deserialize;
-use serde_json::json;
-use tauri::{AppHandle, Emitter, Runtime};
-use tauri_plugin_notification::{Action, ActionType, NotificationExt};
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::MAIN_LABEL;
 
@@ -35,39 +34,26 @@ pub struct Options {
 }
 
 /// The action types registered so far (one per distinct set of buttons).
+/// Unused on this branch (see `show`), kept so the code matches `main`.
 #[derive(Default)]
+#[allow(dead_code)]
 pub struct State {
     handler: OnceLock<()>,
     action_types: Mutex<HashSet<String>>,
 }
 
+#[allow(dead_code)]
 fn action_type_id(labels: &[String]) -> String {
     format!("tauri-electron:{}", labels.join("\u{1f}"))
 }
 
-/// Forward every action on a notification to the main process, once.
-fn install_handler<R: Runtime>(app: &AppHandle<R>, state: &State) {
-    state.handler.get_or_init(|| {
-        let app = app.clone();
-        let _ = app.clone().notification().on_action(move |performed| {
-            let Some(id) = performed.notification().map(|n| n.id()) else {
-                return;
-            };
-            let action = performed.action_id();
-            let payload = if action == "tap" {
-                json!({ "id": id, "event": "click" })
-            } else {
-                // Buttons are identified by index; macOS reports their title instead.
-                json!({ "id": id, "event": "action", "action": action })
-            };
-            let _ = app.emit_to(MAIN_LABEL, EVENT, payload);
-        });
-    });
-}
-
-/// Show a notification whose clicks, buttons and (Linux) closing are reported.
-pub fn show<R: Runtime>(app: &AppHandle<R>, state: &State, options: Options) -> Result<(), String> {
-    install_handler(app, state);
+/// Show a notification.
+///
+/// experimental/cef: the official plugins' CEF branch carries an older
+/// tauri-plugin-notification without desktop action types, `on_action`,
+/// `on_close` or `remove_active`, so on this branch notifications report no
+/// `click` / `action` / `close` and their buttons are not shown.
+pub fn show<R: Runtime>(app: &AppHandle<R>, _state: &State, options: Options) -> Result<(), String> {
     let notifications = app.notification();
     let mut builder = notifications.builder().id(options.id).title(options.title);
     if !options.body.is_empty() {
@@ -79,39 +65,13 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, state: &State, options: Options) -> 
     if !options.silent {
         builder = builder.sound("default");
     }
-    if !options.actions.is_empty() {
-        let type_id = action_type_id(&options.actions);
-        let mut registered = state.action_types.lock().unwrap();
-        if registered.insert(type_id.clone()) {
-            let actions = options
-                .actions
-                .iter()
-                .enumerate()
-                .map(|(index, label)| Action::builder(index.to_string(), label).build())
-                .collect();
-            notifications
-                .register_action_types(vec![ActionType::builder(&type_id).actions(actions).build()])
-                .map_err(|e| e.to_string())?;
-        }
-        builder = builder.action_type_id(type_id);
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let app = app.clone();
-        let id = options.id;
-        builder = builder.on_close(move || {
-            let _ = app.emit_to(MAIN_LABEL, EVENT, json!({ "id": id, "event": "close" }));
-        });
-    }
+    let _ = (&options.actions, EVENT, MAIN_LABEL);
     builder.show().map_err(|e| e.to_string())
 }
 
-/// `notification.close()`: removes it from the screen (Linux; elsewhere
-/// notify-rust cannot remove a shown notification).
-pub fn close<R: Runtime>(app: &AppHandle<R>, id: i32) -> Result<(), String> {
-    app.notification()
-        .remove_active(vec![id])
-        .map_err(|e| e.to_string())
+/// `notification.close()`: not possible with this branch's notification plugin.
+pub fn close<R: Runtime>(_app: &AppHandle<R>, _id: i32) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(test)]

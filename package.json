@@ -82,6 +82,7 @@
     "packages/tauri-electron/README.md",
     "templates/tauri-electron-app",
     "scripts/create-app.mjs",
+    "scripts/fetch-cef.mjs",
     "docs"
   ],
   "workspaces": [
@@ -96,6 +97,7 @@
     "kitchen-sink:dev": "npm run dev --workspace kitchen-sink",
     "kitchen-sink:build": "npm run build --workspace kitchen-sink",
     "kitchen-sink:smoke": "npm run smoke --workspace kitchen-sink",
+    "kitchen-sink:smoke:cef": "npm run smoke --workspace kitchen-sink -- --cef",
     "create-app": "node scripts/create-app.mjs"
   },
   "dependencies": {

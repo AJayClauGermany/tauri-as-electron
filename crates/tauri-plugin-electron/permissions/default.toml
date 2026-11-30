@@ -39,6 +39,8 @@ permissions = [
   "allow-view-close",
   "allow-print-to-pdf",
   "allow-capture-page",
+  "allow-debugger-attach",
+  "allow-debugger-send",
   "allow-desktop-sources",
   "allow-web-request-listeners",
   "allow-web-request-respond",

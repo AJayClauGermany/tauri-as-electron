@@ -40,6 +40,8 @@ Everything tauri-electron needs in the hidden `electron-main` window (Electron's
 - `allow-view-close`
 - `allow-print-to-pdf`
 - `allow-capture-page`
+- `allow-debugger-attach`
+- `allow-debugger-send`
 - `allow-desktop-sources`
 - `allow-web-request-listeners`
 - `allow-web-request-respond`
@@ -415,6 +417,58 @@ Enables the create_window command without any pre-configured scope.
 <td>
 
 Denies the create_window command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-debugger-attach`
+
+</td>
+<td>
+
+Enables the debugger_attach command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-debugger-attach`
+
+</td>
+<td>
+
+Denies the debugger_attach command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-debugger-send`
+
+</td>
+<td>
+
+Enables the debugger_send command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-debugger-send`
+
+</td>
+<td>
+
+Denies the debugger_send command without any pre-configured scope.
 
 </td>
 </tr>

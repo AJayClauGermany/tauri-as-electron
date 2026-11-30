@@ -5,6 +5,8 @@
 //   npm run smoke                 # build + run
 //   npm run smoke -- --no-build   # reuse the last smoke build
 //   npm run smoke -- --json out.json
+//   npm run smoke -- --cef        # experimental/cef: on the CEF runtime (bundled Chromium)
+//                                 # instead of the system webview; needs CEF_PATH (docs/CEF.md)
 //   npm run smoke -- --electron   # run the same app on real Electron instead
 //                                 # (uses $ELECTRON_PATH or `npx electron`)
 //
@@ -12,6 +14,9 @@
 // Cargo's target directory (with --no-build: a copy kept from an earlier build).
 //
 // Exit code is 1 if any check *failed*; "unsupported" checks are expected.
+// With --cef, the checks of cef-known-failures.json (features not ported to
+// the CEF runtime yet, with the reason) may fail: only other failures count,
+// and one of them passing is pointed out so the list stays true.
 // On Linux without a display it uses `xvfb-run` when available.
 import { spawn, execFileSync } from 'node:child_process'
 import http from 'node:http'
@@ -25,6 +30,7 @@ const port = Number(process.env.KITCHEN_SMOKE_PORT ?? 17321)
 const smokeUrl = `http://127.0.0.1:${port}/report`
 const jsonOut = args.includes('--json') ? args[args.indexOf('--json') + 1] : null
 const electron = args.includes('--electron')
+const cef = args.includes('--cef')
 
 function run(command, commandArgs, options = {}) {
   return new Promise((resolve, reject) => {
@@ -51,9 +57,18 @@ function hasCommand(name) {
 }
 
 if (!electron && !args.includes('--no-build')) {
-  await run('npx', ['tauri', 'build', '--debug', '--no-bundle'], {
-    env: { ...process.env, VITE_KITCHEN_SMOKE_URL: smokeUrl },
+  const runtime = cef ? ['--features', 'cef', '--', '--no-default-features'] : []
+  await run('npx', ['tauri', 'build', '--debug', '--no-bundle', ...runtime], {
+    // On CEF a check that waits for something not ported yet fails after a minute.
+    env: { ...process.env, VITE_KITCHEN_SMOKE_URL: smokeUrl, ...(cef ? { VITE_KITCHEN_CHECK_TIMEOUT: process.env.KITCHEN_CHECK_TIMEOUT ?? '60000' } : {}) },
   })
+  // The Tauri this branch builds on no longer copies `bundle.resources` next to
+  // the executable at build time (bundling does, and `tauri dev` reads the
+  // sources), so an unbundled build gets them here, where the bundle has them.
+  const staged = path.join(root, 'src-tauri/electron-resources')
+  if (!process.env.KITCHEN_SMOKE_BINARY && fs.existsSync(staged)) {
+    fs.cpSync(staged, path.dirname(binaryPath()), { recursive: true, filter: (file) => path.basename(file) !== '.gitignore' })
+  }
 }
 
 const started = Date.now()
@@ -86,7 +101,10 @@ if (electron) {
   if (process.platform === 'linux' && process.getuid?.() === 0) electronArgs.push('--no-sandbox')
   launch = process.env.ELECTRON_PATH ? [process.env.ELECTRON_PATH, electronArgs] : ['npx', ['--yes', 'electron', ...electronArgs]]
 } else {
-  launch = [binaryPath(), []]
+  // Chromium refuses to run as root with its sandbox (CI containers).
+  // (KITCHEN_CEF_NO_SANDBOX=1: where unprivileged user namespaces are restricted, as on GitHub's runners.)
+  const noSandbox = process.env.KITCHEN_CEF_NO_SANDBOX === '1' || process.getuid?.() === 0
+  launch = [binaryPath(), cef && process.platform === 'linux' && noSandbox ? ['--no-sandbox'] : []]
 }
 const useXvfb = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && hasCommand('xvfb-run')
 const [command, commandArgs] = useXvfb ? ['xvfb-run', ['-a', ...launch.flat()]] : launch
@@ -101,7 +119,8 @@ const app = spawn(command, commandArgs, {
 })
 // GTK prints a warning per menu accelerator it cannot bind on Xvfb; drop
 // that noise (and blank lines) so real errors stay visible.
-const NOISE = /Gtk-WARNING \*\*: .*no accelerator|^\s*$/
+// Chromium logs every D-Bus call that finds no bus (containers, CI).
+const NOISE = /Gtk-WARNING \*\*: .*no accelerator|ERROR:dbus\/|^\s*$/
 for (const stream of [app.stdout, app.stderr]) {
   let pending = ''
   stream.on('data', (chunk) => {
@@ -135,4 +154,14 @@ for (const r of results) {
 }
 const counts = results.reduce((acc, r) => ({ ...acc, [r.status]: (acc[r.status] ?? 0) + 1 }), {})
 console.log('\n' + Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', '))
+if (cef) {
+  const known = JSON.parse(fs.readFileSync(path.join(root, 'cef-known-failures.json'), 'utf8'))
+  const failed = results.filter((r) => r.status === 'fail').map((r) => r.id)
+  const unexpected = failed.filter((id) => !(id in known))
+  const fixed = Object.keys(known).filter((id) => results.some((r) => r.id === id && r.status === 'pass'))
+  console.log(`${failed.length - unexpected.length} of the failures are known (cef-known-failures.json)`)
+  for (const id of unexpected) console.log(`unexpected failure: ${id}`)
+  for (const id of fixed) console.log(`passes now, remove it from cef-known-failures.json: ${id}`)
+  process.exit(unexpected.length || fixed.length ? 1 : 0)
+}
 process.exit(counts.fail ? 1 : 0)

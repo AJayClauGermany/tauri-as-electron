@@ -55,7 +55,9 @@ export const waveBBundlerChecks = [
     }
     // A renderer page fetches kitchen://: only works if the scheme was registered at build time.
     return withWindow({}, async (win) => {
-      const url = process.platform === 'win32' && !isElectron ? 'http://kitchen.localhost/scheme-check' : 'kitchen://localhost/scheme-check'
+      // WebView2 and the CEF runtime (Chromium that is not Electron) serve schemes as http://<scheme>.localhost.
+      const overHttp = !isElectron && (process.platform === 'win32' || /\bChrome\//.test(navigator.userAgent))
+      const url = overHttp ? 'http://kitchen.localhost/scheme-check' : 'kitchen://localhost/scheme-check'
       const text = await win.webContents.executeJavaScript(`fetch(${JSON.stringify(url)}).then((r) => r.text())`)
       assert(text.includes('hello from /scheme-check'), text)
       return 'kitchen:// answered'

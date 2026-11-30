@@ -359,13 +359,7 @@ fn log_error(error: &str) {
 // --- page downloads on Windows and macOS (Tauri's on_download) -------------------------------
 
 /// The `on_download` hook of windows created by `create_window`.
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-)))]
+#[cfg(not(wry_gtk))]
 pub fn on_download<R: Runtime>(
     webview: tauri::Webview<R>,
     event: tauri::webview::DownloadEvent<'_>,
@@ -473,13 +467,7 @@ pub fn on_download<R: Runtime>(
 
 // --- page downloads on Linux (WebKitGTK) ----------------------------------------------------
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
+#[cfg(wry_gtk)]
 pub mod gtk {
     use super::*;
     use std::cell::RefCell;
@@ -688,13 +676,7 @@ pub fn control<R: Runtime>(app: &AppHandle<R>, id: u32, action: &str) -> bool {
         }
         "cancel" => {
             control.cancelled.store(true, Ordering::Relaxed);
-            #[cfg(any(
-                target_os = "linux",
-                target_os = "dragonfly",
-                target_os = "freebsd",
-                target_os = "netbsd",
-                target_os = "openbsd"
-            ))]
+            #[cfg(wry_gtk)]
             if !control.http {
                 let _ = app.run_on_main_thread(move || gtk::cancel(id));
             }

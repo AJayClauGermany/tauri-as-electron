@@ -1,0 +1,14 @@
+{
+  "session.cookies set / get / remove": "a cookie set through the CEF runtime is not returned by the next read",
+  "titleBarOverlay window controls + windowControlsOverlay": "the overlay reports no title bar area",
+  "session.setPermissionRequestHandler (geolocation)": "permission handlers are not ported to CEF",
+  "webRequest.onCompleted reports a page's requests": "session.webRequest for page requests is not ported to CEF",
+  "app 'certificate-error' (untrusted → did-fail-load)": "certificate errors are not ported to CEF",
+  "setCertificateVerifyProc + 'certificate-error' trusts a self-signed server": "certificate errors are not ported to CEF",
+  "app 'login' answers HTTP Basic authentication": "HTTP authentication is not ported to CEF",
+  "getUserMedia({ chromeMediaSource: 'desktop' })": "display media handlers are not ported to CEF",
+  "WebContentsView: addChildView + setBounds + loadFile": "child webviews (WebContentsView, BrowserView, <webview>) are not ported to CEF",
+  "WebContentsView: capturePage and printToPDF (view and its window)": "child webviews (WebContentsView, BrowserView, <webview>) are not ported to CEF",
+  "BaseWindow + two WebContentsViews side by side": "child webviews (WebContentsView, BrowserView, <webview>) are not ported to CEF",
+  "<webview>: will-attach-webview, did-attach-webview, sendToHost": "child webviews (WebContentsView, BrowserView, <webview>) are not ported to CEF"
+}

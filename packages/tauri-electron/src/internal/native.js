@@ -7,6 +7,7 @@
  * `hasNativePlugin()` is false and callers fall back or report the API as
  * unsupported.
  */
+import './cef-ipc.js'
 import { invoke, convertFileSrc } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { inTauri, report, NotImplementedError } from './runtime.js'
@@ -65,6 +66,14 @@ export function loadProcessInfo() {
 
 export function processInfo() {
   return info
+}
+
+/**
+ * 'cef' or 'wry': the webview runtime of the native side (experimental/cef
+ * branch). 'wry', the system webview, when unknown.
+ */
+export function webviewRuntime(from = info) {
+  return from?.webviewRuntime === 'cef' ? 'cef' : 'wry'
 }
 
 export function hasNativePlugin() {

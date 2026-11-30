@@ -15,7 +15,7 @@
  * are adapters onto `handle()`; files are read with `net.fetch('file://…')`.
  */
 import { NotImplementedError } from '../internal/runtime.js'
-import { onBridgeRequest, startBridgeListener } from '../internal/native.js'
+import { onBridgeRequest, startBridgeListener, webviewRuntime } from '../internal/native.js'
 import { base64ToBytes, bytesToBase64 } from '../internal/serialize.js'
 import { platform } from '../process.js'
 import { pathToFileURL } from '../url.js'
@@ -31,10 +31,17 @@ export function isCustomScheme(url) {
   return Boolean(match) && !BUILTIN.has(match[1].toLowerCase()) && match[1].toLowerCase() !== 'tauri'
 }
 
+/**
+ * Where custom schemes are served as `http://<scheme>.localhost`: WebView2,
+ * Android, and the CEF runtime on every platform ('cef' here).
+ */
+const schemeHost = () => (webviewRuntime() === 'cef' ? 'cef' : platform)
+const servedOverHttp = (on) => on === 'win32' || on === 'android' || on === 'cef'
+
 /** `scheme://host/path` -> the URL Tauri serves it at on this platform. */
-export function toNativeSchemeUrl(url, onPlatform = platform) {
+export function toNativeSchemeUrl(url, onPlatform = schemeHost()) {
   if (!isCustomScheme(url)) return String(url)
-  if (onPlatform !== 'win32' && onPlatform !== 'android') return String(url)
+  if (!servedOverHttp(onPlatform)) return String(url)
   const match = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i.exec(String(url))
   if (!match) return String(url)
   const [, scheme, , rest] = match
@@ -42,9 +49,9 @@ export function toNativeSchemeUrl(url, onPlatform = platform) {
 }
 
 /** The URL Tauri reports -> the `scheme://` URL Electron handlers expect. */
-export function fromNativeSchemeUrl(url, scheme, onPlatform = platform) {
+export function fromNativeSchemeUrl(url, scheme, onPlatform = schemeHost()) {
   const prefix = `http://${scheme.toLowerCase()}.localhost`
-  if ((onPlatform === 'win32' || onPlatform === 'android') && String(url).toLowerCase().startsWith(prefix)) {
+  if (servedOverHttp(onPlatform) && String(url).toLowerCase().startsWith(prefix)) {
     const rest = String(url).slice(prefix.length)
     return `${scheme}://localhost${rest.startsWith('/') ? rest : `/${rest}`}`
   }

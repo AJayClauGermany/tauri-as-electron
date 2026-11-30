@@ -26,7 +26,9 @@ use std::{
 };
 
 use serde::Deserialize;
-use tauri::{ipc::Response, webview::PlatformWebview, AppHandle, Runtime};
+use tauri::{ipc::Response, AppHandle, Runtime};
+
+use crate::runtime::WryWebview;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -49,6 +51,14 @@ pub struct PdfOptions {
     /// 1-based, inclusive; empty for every page.
     pub page_ranges: Vec<(u32, u32)>,
     pub display_header_footer: bool,
+    /// Chromium only (the CEF runtime).
+    pub header_template: Option<String>,
+    pub footer_template: Option<String>,
+    #[serde(rename = "preferCSSPageSize")]
+    pub prefer_css_page_size: bool,
+    #[serde(rename = "generateTaggedPDF")]
+    pub generate_tagged_pdf: bool,
+    pub generate_document_outline: bool,
 }
 
 impl Default for PdfOptions {
@@ -65,6 +75,11 @@ impl Default for PdfOptions {
             margin_right: 0.4,
             page_ranges: Vec::new(),
             display_header_footer: false,
+            header_template: None,
+            footer_template: None,
+            prefer_css_page_size: false,
+            generate_tagged_pdf: false,
+            generate_document_outline: false,
         }
     }
 }
@@ -85,6 +100,43 @@ impl PdfOptions {
             .collect::<Vec<_>>()
             .join(",")
     }
+}
+
+impl PdfOptions {
+    /// The parameters of the DevTools Protocol's `Page.printToPDF` (CEF),
+    /// which has every option of Electron's `printToPDF`.
+    pub fn devtools_params(&self) -> serde_json::Value {
+        let mut params = serde_json::json!({
+            "landscape": self.landscape,
+            "printBackground": self.print_background,
+            "displayHeaderFooter": self.display_header_footer,
+            "scale": self.scale,
+            "paperWidth": self.page_width,
+            "paperHeight": self.page_height,
+            "marginTop": self.margin_top,
+            "marginBottom": self.margin_bottom,
+            "marginLeft": self.margin_left,
+            "marginRight": self.margin_right,
+            "pageRanges": self.ranges_string(),
+            "preferCSSPageSize": self.prefer_css_page_size,
+            "generateTaggedPDF": self.generate_tagged_pdf,
+            "generateDocumentOutline": self.generate_document_outline,
+        });
+        if let Some(template) = &self.header_template {
+            params["headerTemplate"] = template.clone().into();
+        }
+        if let Some(template) = &self.footer_template {
+            params["footerTemplate"] = template.clone().into();
+        }
+        params
+    }
+}
+
+/// The bytes of a DevTools Protocol result's base64 `data`.
+fn devtools_data(result: &serde_json::Value) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let data = result.get("data").and_then(|d| d.as_str()).ok_or("the DevTools agent returned no data")?;
+    base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())
 }
 
 /// Answers an operation once: from its completion callback, or from the
@@ -111,14 +163,17 @@ impl<T> Done<T> {
 async fn with_platform_webview<R: Runtime, T: Send + 'static>(
     app: &AppHandle<R>,
     label: &str,
-    start: impl FnOnce(PlatformWebview, Done<T>) + Send + 'static,
+    start: impl FnOnce(&WryWebview, Done<T>) + Send + 'static,
 ) -> Result<T, String> {
     // Not get_webview_window: a window holding views is no longer one to Tauri.
     let window = crate::views::find(app, label).ok_or_else(|| format!("no webview '{label}'"))?;
     let (sender, wait) = mpsc::channel();
     let done = Done(Arc::new(Mutex::new(Some(sender))));
     window
-        .with_webview(move |webview| start(webview, done))
+        .with_webview(move |webview| match crate::runtime::wry(&webview) {
+            Some(webview) => start(webview, done),
+            None => done.send(Err("not available on this webview runtime".into())),
+        })
         .map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || match wait.recv_timeout(TIMEOUT) {
         Ok(result) => result,
@@ -169,6 +224,10 @@ pub async fn print_to_pdf<R: Runtime>(
     options: Option<PdfOptions>,
 ) -> Result<Response, String> {
     let options = options.unwrap_or_default();
+    if crate::runtime::IS_CEF {
+        let result = crate::cef::send(&app, &label, "Page.printToPDF", options.devtools_params(), None).await?;
+        return devtools_data(&result).map(Response::new);
+    }
     let bytes = with_platform_webview(&app, &label, move |webview, done| {
         platform::print_to_pdf(webview, options, done)
     })
@@ -183,6 +242,11 @@ pub async fn capture_page<R: Runtime>(
     app: AppHandle<R>,
     label: String,
 ) -> Result<Response, String> {
+    if crate::runtime::IS_CEF {
+        let params = serde_json::json!({ "format": "png" });
+        let result = crate::cef::send(&app, &label, "Page.captureScreenshot", params, None).await?;
+        return devtools_data(&result).map(Response::new);
+    }
     let bytes = with_platform_webview(&app, &label, platform::capture_page).await?;
     Ok(Response::new(bytes))
 }
@@ -227,13 +291,7 @@ pub fn bgra_premultiplied_to_rgba(
 
 // --- Linux: WebKitGTK -------------------------------------------------------------------------
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
+#[cfg(wry_gtk)]
 mod platform {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
@@ -246,7 +304,7 @@ mod platform {
         webkit2gtk::glib::dgettext(Some("gtk30"), "Print to File").to_string()
     }
 
-    pub fn print_to_pdf(webview: PlatformWebview, options: PdfOptions, done: Done<Vec<u8>>) {
+    pub fn print_to_pdf(webview: &WryWebview, options: PdfOptions, done: Done<Vec<u8>>) {
         let view = webview.inner();
         let path = temp_pdf();
         let uri = match webkit2gtk::glib::filename_to_uri(&path, None) {
@@ -328,7 +386,7 @@ mod platform {
         operation.print();
     }
 
-    pub fn capture_page(webview: PlatformWebview, done: Done<Vec<u8>>) {
+    pub fn capture_page(webview: &WryWebview, done: Done<Vec<u8>>) {
         let view = webview.inner();
         view.snapshot(
             SnapshotRegion::Visible,
@@ -378,7 +436,7 @@ mod platform {
 
 // --- Windows: WebView2 ------------------------------------------------------------------------
 
-#[cfg(windows)]
+#[cfg(wry_webview2)]
 mod platform {
     use super::*;
     use webview2_com::{
@@ -399,7 +457,7 @@ mod platform {
         },
     };
 
-    pub fn print_to_pdf(webview: PlatformWebview, options: PdfOptions, done: Done<Vec<u8>>) {
+    pub fn print_to_pdf(webview: &WryWebview, options: PdfOptions, done: Done<Vec<u8>>) {
         let path = temp_pdf();
         let result = (|| -> windows::core::Result<()> {
             unsafe {
@@ -449,7 +507,7 @@ mod platform {
         }
     }
 
-    pub fn capture_page(webview: PlatformWebview, done: Done<Vec<u8>>) {
+    pub fn capture_page(webview: &WryWebview, done: Done<Vec<u8>>) {
         let started = (|| -> windows::core::Result<()> {
             unsafe {
                 let core = webview.controller().CoreWebView2()?;
@@ -501,7 +559,7 @@ mod platform {
 
 // --- macOS: WKWebView -------------------------------------------------------------------------
 
-#[cfg(target_os = "macos")]
+#[cfg(wry_wkwebview)]
 mod platform {
     use super::*;
 
@@ -510,7 +568,7 @@ mod platform {
     use objc2_foundation::{NSData, NSDictionary, NSError};
     use objc2_web_kit::WKWebView;
 
-    fn web_view(webview: &PlatformWebview) -> &WKWebView {
+    fn web_view(webview: &WryWebview) -> &WKWebView {
         // SAFETY: tauri hands out the window's WKWebView, alive while the closure runs.
         unsafe { &*(webview.inner() as *const WKWebView) }
     }
@@ -523,7 +581,7 @@ mod platform {
 
     /// WKWebView's PDF is one page as tall as the content: the paper size,
     /// margins, orientation, scale and page ranges are not applied.
-    pub fn print_to_pdf(webview: PlatformWebview, _options: PdfOptions, done: Done<Vec<u8>>) {
+    pub fn print_to_pdf(webview: &WryWebview, _options: PdfOptions, done: Done<Vec<u8>>) {
         let block = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
             done.send(match unsafe { data.as_ref() } {
                 Some(data) => Ok(data.to_vec()),
@@ -533,7 +591,7 @@ mod platform {
         unsafe { web_view(&webview).createPDFWithConfiguration_completionHandler(None, &block) };
     }
 
-    pub fn capture_page(webview: PlatformWebview, done: Done<Vec<u8>>) {
+    pub fn capture_page(webview: &WryWebview, done: Done<Vec<u8>>) {
         let block = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
             done.send(match unsafe { image.as_ref() } {
                 Some(image) => Ok(png_of(image).unwrap_or_default()),
@@ -555,23 +613,15 @@ mod platform {
 
 // --- elsewhere --------------------------------------------------------------------------------
 
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    windows,
-    target_os = "macos"
-)))]
+#[cfg(not(any(wry_gtk, wry_webview2, wry_wkwebview )))]
 mod platform {
     use super::*;
 
-    pub fn print_to_pdf(_webview: PlatformWebview, _options: PdfOptions, done: Done<Vec<u8>>) {
+    pub fn print_to_pdf(_webview: &WryWebview, _options: PdfOptions, done: Done<Vec<u8>>) {
         done.send(Err("printToPDF is not available on this platform".into()));
     }
 
-    pub fn capture_page(_webview: PlatformWebview, done: Done<Vec<u8>>) {
+    pub fn capture_page(_webview: &WryWebview, done: Done<Vec<u8>>) {
         done.send(Err("capturePage is not available on this platform".into()));
     }
 }
@@ -587,6 +637,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(options.ranges_string(), "1-3,5");
+        // The DevTools Protocol (CEF) takes the same string, and the templates when given.
+        let params = options.devtools_params();
+        assert_eq!(params["pageRanges"], "1-3,5");
+        assert_eq!(params["paperWidth"], 8.5);
+        assert!(params.get("headerTemplate").is_none());
+        assert_eq!(devtools_data(&serde_json::json!({ "data": "JVBERg==" })).unwrap(), b"%PDF");
+        // The names tauri-electron sends (Electron's spelling).
+        let sent = serde_json::json!({ "preferCSSPageSize": true, "generateTaggedPDF": true, "generateDocumentOutline": true, "headerTemplate": "<b></b>" });
+        let options: PdfOptions = serde_json::from_value(sent).unwrap();
+        let params = options.devtools_params();
+        assert_eq!(params["preferCSSPageSize"], true);
+        assert_eq!(params["generateTaggedPDF"], true);
+        assert_eq!(params["generateDocumentOutline"], true);
+        assert_eq!(params["headerTemplate"], "<b></b>");
         assert_eq!(PdfOptions::default().ranges_string(), "");
     }
 

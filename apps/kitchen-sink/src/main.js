@@ -8,6 +8,19 @@ const dirname = import.meta.dirname
 // Set by scripts/smoke.mjs: post the results there and quit.
 const SMOKE_URL = import.meta.env?.VITE_KITCHEN_SMOKE_URL || process.env.KITCHEN_SMOKE_URL
 
+// Smoke runs on a runtime where some features are not ported yet (--cef) give
+// every check this long, so one that waits for an event that never comes
+// fails instead of holding up the rest.
+const CHECK_TIMEOUT = Number(import.meta.env?.VITE_KITCHEN_CHECK_TIMEOUT || process.env.KITCHEN_CHECK_TIMEOUT || 0)
+function limited(promise) {
+  if (!CHECK_TIMEOUT) return promise
+  let timer
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`no result after ${CHECK_TIMEOUT / 1000} s`)), CHECK_TIMEOUT)
+  })
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
+
 function format(value) {
   if (value === undefined) return 'undefined'
   if (typeof value === 'string') return value
@@ -27,7 +40,7 @@ ipcMain.handle('kitchen:run', async (_event, id) => {
   progress({ id, status: 'running' })
   let result
   try {
-    result = { status: 'pass', detail: format(await check.run()) }
+    result = { status: 'pass', detail: format(await limited(Promise.resolve().then(() => check.run()))) }
   } catch (error) {
     const unsupported = error?.name === 'NotImplementedError'
     result = { status: unsupported ? 'unsupported' : 'fail', detail: String(error?.message ?? error) }

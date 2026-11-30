@@ -43,6 +43,10 @@
 //! Everything is forwarded to the hidden `electron-main` window, which runs the
 //! app's Electron main-process code.
 
+// experimental/cef: without the `wry` feature the code that reaches into the
+// system webview is compiled out, and what only it used is left over.
+#![cfg_attr(not(feature = "wry"), allow(dead_code, unused_imports))]
+
 use std::{
     collections::HashMap,
     sync::{
@@ -54,6 +58,7 @@ use std::{
 };
 
 mod capture;
+mod cef;
 #[cfg(all(desktop, feature = "clipboard"))]
 mod clipboard;
 mod cookies;
@@ -98,6 +103,7 @@ mod power;
 mod power_monitor;
 #[cfg(feature = "safe-storage")]
 mod safe_storage;
+pub mod runtime;
 mod tls_auth;
 mod trusted_origins;
 mod views;
@@ -838,6 +844,8 @@ struct ProcessInfo {
     features: Vec<&'static str>,
     /// Origins whose pages get the preload and IPC (see `trusted_origins.rs`).
     trusted_origins: Vec<Value>,
+    /// `"wry"` (the system webview) or `"cef"` (see `runtime.rs`).
+    webview_runtime: &'static str,
 }
 
 #[tauri::command]
@@ -860,6 +868,7 @@ fn process_info<R: Runtime>(app: AppHandle<R>) -> ProcessInfo {
         env: std::env::vars().collect(),
         features: features::enabled(),
         trusted_origins: trusted_origins::describe(&app),
+        webview_runtime: runtime::NAME,
         resources_path: app
             .path()
             .resource_dir()
@@ -899,8 +908,10 @@ fn set_window_config<R: Runtime>(
     Ok(())
 }
 
+// async: off the main thread and outside Tauri's plugin lock (experimental/cef: on
+// CEF a synchronous command that closes or opens a window deadlocks on that lock).
 #[tauri::command]
-fn open_devtools<R: Runtime>(app: AppHandle<R>, label: String) -> bool {
+async fn open_devtools<R: Runtime>(app: AppHandle<R>, label: String) -> bool {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     if let Some(webview) = views::find(&app, &label) {
         webview.open_devtools();
@@ -910,8 +921,10 @@ fn open_devtools<R: Runtime>(app: AppHandle<R>, label: String) -> bool {
     false
 }
 
+// async: off the main thread and outside Tauri's plugin lock (experimental/cef: on
+// CEF a synchronous command that closes or opens a window deadlocks on that lock).
 #[tauri::command]
-fn close_devtools<R: Runtime>(app: AppHandle<R>, label: String) {
+async fn close_devtools<R: Runtime>(app: AppHandle<R>, label: String) {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     if let Some(webview) = views::find(&app, &label) {
         webview.close_devtools();
@@ -919,8 +932,10 @@ fn close_devtools<R: Runtime>(app: AppHandle<R>, label: String) {
     let _ = (app, label);
 }
 
+// async: off the main thread and outside Tauri's plugin lock (experimental/cef: on
+// CEF a synchronous command that closes or opens a window deadlocks on that lock).
 #[tauri::command]
-fn is_devtools_open<R: Runtime>(app: AppHandle<R>, label: String) -> bool {
+async fn is_devtools_open<R: Runtime>(app: AppHandle<R>, label: String) -> bool {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     if let Some(webview) = views::find(&app, &label) {
         return webview.is_devtools_open();
@@ -1027,8 +1042,10 @@ async fn message_box<R: Runtime>(
 }
 
 /// Dismiss a message box (`showMessageBox`'s `signal` aborted): it answers `cancelId`.
+// async: off the main thread and outside Tauri's plugin lock (experimental/cef: on
+// CEF a synchronous command that closes or opens a window deadlocks on that lock).
 #[tauri::command]
-fn message_box_close<R: Runtime>(webview: tauri::Webview<R>, id: String) {
+async fn message_box_close<R: Runtime>(webview: tauri::Webview<R>, id: String) {
     #[cfg(desktop)]
     if webview.label() == MAIN_LABEL {
         message_box::close(webview.app_handle(), &id);
@@ -1263,12 +1280,11 @@ async fn node_fs<R: Runtime>(
     }
     #[cfg(feature = "node-fs")]
     {
-        let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        let Some(body) = runtime::raw_body(request.body()) else {
             return Err(
                 json!({ "code": "ERR_INVALID_ARG_TYPE", "message": "node_fs expects a raw body" }),
             );
         };
-        let body = body.clone();
         let owner = webview.label().to_string();
         let result = tauri::async_runtime::spawn_blocking(move || {
             let (op, args, data) = node_fs::parse_frame(&body)?;
@@ -1507,6 +1523,8 @@ pub struct Builder {
     protocols: Vec<String>,
     default_capabilities: bool,
     trusted_origins: Vec<Value>,
+    #[cfg(feature = "cef")]
+    cef: Option<runtime::CefSetup>,
 }
 
 impl Default for Builder {
@@ -1515,6 +1533,8 @@ impl Default for Builder {
             protocols: Vec::new(),
             default_capabilities: true,
             trusted_origins: Vec::new(),
+            #[cfg(feature = "cef")]
+            cef: None,
         }
     }
 }
@@ -1585,7 +1605,37 @@ impl Builder {
     ///     .install(tauri::Builder::default())
     ///     .run(tauri::generate_context!())
     /// ```
-    pub fn install<R: Runtime>(self, builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    ///
+    /// Also selects the webview runtime of this crate's `wry` / `cef` feature
+    /// (experimental/cef branch), and on CEF runs Chromium's helper processes,
+    /// which start this same executable: see [`runtime`].
+    pub fn install(#[allow(unused_mut)] mut self, builder: tauri::Builder) -> tauri::Builder {
+        runtime::run_helper_process();
+        #[cfg(feature = "cef")]
+        let builder = runtime::select(builder, self.cef.take());
+        #[cfg(not(feature = "cef"))]
+        let builder = runtime::select(builder);
+        self.install_on(builder)
+    }
+
+    /// Configure the CEF runtime (feature `cef`) before the app is built:
+    /// Chromium switches, the sandbox policy, the cache directory, … See
+    /// `tauri_runtime_cef::Cef`, re-exported as [`runtime::Cef`].
+    ///
+    /// ```ignore
+    /// tauri_plugin_electron::Builder::new()
+    ///     .cef(|cef| cef.command_line_arg("disable-gpu", None::<String>))
+    ///     .install(tauri::Builder::default())
+    /// ```
+    #[cfg(feature = "cef")]
+    pub fn cef(mut self, setup: impl FnOnce(runtime::Cef) -> runtime::Cef + Send + 'static) -> Self {
+        self.cef = Some(Box::new(setup));
+        self
+    }
+
+    /// [`Builder::install`] for an app that names its runtime type itself
+    /// (`tauri::Builder::<R>::new()`) and has already selected it.
+    pub fn install_on<R: Runtime>(self, builder: tauri::Builder<R>) -> tauri::Builder<R> {
         #[cfg(all(desktop, feature = "single-instance"))]
         let builder = builder.plugin(tauri_plugin_single_instance::init(on_second_instance));
         features::register(builder.plugin(self.build()))
@@ -1660,6 +1710,8 @@ impl Builder {
                 views::view_close,
                 capture::print_to_pdf,
                 capture::capture_page,
+                cef::debugger_attach,
+                cef::debugger_send,
                 desktop_capturer::desktop_sources,
                 native_modules::keytar,
                 native_modules::sqlite,
@@ -1679,6 +1731,8 @@ impl Builder {
                 app.manage(views::Views::default());
                 app.manage(web_request::WebRequests::default());
                 app.manage(tls_auth::TlsAuth::default());
+                #[cfg(feature = "cef")]
+                app.manage(cef::state());
                 #[cfg(all(desktop, feature = "power-save-blocker"))]
                 app.manage(power::Blockers::default());
                 #[cfg(all(desktop, feature = "notification"))]
@@ -1705,6 +1759,10 @@ impl Builder {
                 // A reloaded page (the main process, or a window with Node)
                 // starts with no open files, as a restarted Node would.
                 let url = payload.url().as_str();
+                // CEF's placeholder before a window's first page is not a navigation.
+                if runtime::is_internal_page(url) {
+                    return;
+                }
                 match payload.event() {
                     PageLoadEvent::Started => node_page_started(webview.label(), url),
                     PageLoadEvent::Finished => node_page_finished(webview.label(), url),
@@ -1740,7 +1798,10 @@ impl Builder {
                     label,
                     event: tauri::WindowEvent::Destroyed,
                     ..
-                } => node_window_closed(label),
+                } => {
+                    node_window_closed(label);
+                    cef::forget(app, label);
+                }
                 _ => {
                     let _ = app;
                 }

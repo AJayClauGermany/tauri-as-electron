@@ -29,25 +29,17 @@ pub const MOCK_CAPTURE_ENV: &str = "TAURI_ELECTRON_MOCK_CAPTURE";
 /// Called for each window `create_window` makes and each view (`views.rs`).
 #[allow(unused_variables)]
 pub fn attach<R: Runtime>(app: &AppHandle<R>, window: &Webview<R>, label: &str) {
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
-    let _ = window.with_webview(|webview| gtk::enable_media(&webview.inner()));
-    #[cfg(windows)]
+    #[cfg(wry_gtk)]
+    let _ = window.with_webview(|webview| {
+        if let Some(webview) = crate::runtime::wry(&webview) {
+            gtk::enable_media(&webview.inner())
+        }
+    });
+    #[cfg(wry_webview2)]
     webview2::attach(app, window, label);
 }
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
+#[cfg(wry_gtk)]
 pub mod gtk {
     use webkit2gtk::{
         glib::translate::ToGlibPtr, SettingsExt, UserMediaPermissionRequest, WebViewExt,
@@ -78,7 +70,7 @@ pub mod gtk {
     }
 }
 
-#[cfg(windows)]
+#[cfg(wry_webview2)]
 mod webview2 {
     use std::{
         cell::RefCell,
@@ -107,6 +99,7 @@ mod webview2 {
         let app = app.clone();
         let label = label.to_string();
         let _ = window.with_webview(move |webview| unsafe {
+            let Some(webview) = crate::runtime::wry(&webview) else { return };
             let Ok(core) = webview.controller().CoreWebView2() else {
                 return;
             };
@@ -156,5 +149,5 @@ mod webview2 {
     }
 }
 
-#[cfg(windows)]
+#[cfg(wry_webview2)]
 pub use webview2::answer;

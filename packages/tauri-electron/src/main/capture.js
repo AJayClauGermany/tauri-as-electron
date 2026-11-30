@@ -10,13 +10,18 @@
  * - macOS (WKWebView): createPDF, one page as tall as the content (no paper
  *   size, margins, orientation, scale or page ranges), and takeSnapshot.
  *
+ * - CEF runtime (experimental/cef branch): the DevTools Protocol's
+ *   Page.printToPDF and Page.captureScreenshot, with every option.
+ *
  * headerTemplate / footerTemplate, preferCSSPageSize, generateTaggedPDF and
- * generateDocumentOutline have no counterpart in any webview: ignored.
+ * generateDocumentOutline have no counterpart in any system webview: ignored
+ * there.
  */
 import { native, hasNativePlugin } from '../internal/native.js'
 import { NotImplementedError, explainError, warnOnce } from '../internal/runtime.js'
 import { platform } from '../process.js'
 import { NativeImage } from './native-image.js'
+import { webviewRuntime } from './debugger.js'
 
 /** Electron's paper formats, in inches. */
 export const PAPER_FORMATS = Object.freeze({
@@ -111,6 +116,12 @@ export function pdfOptions(options = {}) {
     marginLeft: margin('left'),
     marginRight: margin('right'),
     pageRanges: parsePageRanges(options.pageRanges),
+    // Applied by Chromium only (the CEF runtime, through the DevTools Protocol).
+    ...(typeof options.headerTemplate === 'string' ? { headerTemplate: options.headerTemplate } : {}),
+    ...(typeof options.footerTemplate === 'string' ? { footerTemplate: options.footerTemplate } : {}),
+    preferCSSPageSize: flag('preferCSSPageSize'),
+    generateTaggedPDF: flag('generateTaggedPDF'),
+    generateDocumentOutline: flag('generateDocumentOutline'),
   }
 }
 
@@ -118,6 +129,8 @@ const toBuffer = (bytes) => (globalThis.Buffer ? globalThis.Buffer.from(bytes.bu
 const toBytes = (result) => (result instanceof ArrayBuffer ? new Uint8Array(result) : ArrayBuffer.isView(result) ? new Uint8Array(result.buffer, result.byteOffset, result.byteLength) : Uint8Array.from(result ?? []))
 
 function warnIgnored(options) {
+  // Chromium (the CEF runtime) applies every option.
+  if (webviewRuntime() === 'cef') return
   if (options.headerTemplate !== undefined || options.footerTemplate !== undefined) {
     warnOnce('printToPDF-templates', `printToPDF(): headerTemplate / footerTemplate are not supported by the webview${platform === 'win32' ? ' (WebView2 prints its own header and footer with displayHeaderFooter)' : ''}.`)
   }
@@ -140,6 +153,24 @@ export async function printToPDF(contents, options = {}) {
     throw explainOrWrap('webContents.printToPDF', error)
   }
   return toBuffer(toBytes(result))
+}
+
+/** Width in pixels of a PNG (its IHDR chunk), or 0. */
+export function pngWidth(bytes) {
+  if (bytes.length < 24 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return 0
+  return ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0
+}
+
+/** Device pixels per CSS pixel of the page a CEF screenshot was taken of. */
+async function cefPageScale(label, bytes) {
+  try {
+    const metrics = await native('debugger_send', { label, method: 'Page.getLayoutMetrics', params: {} })
+    const cssWidth = metrics?.cssVisualViewport?.clientWidth
+    const width = pngWidth(bytes)
+    return cssWidth > 0 && width > 0 ? width / cssWidth : null
+  } catch {
+    return null
+  }
 }
 
 function explainOrWrap(api, error) {
@@ -167,7 +198,11 @@ export async function capturePage(contents, rect, _opts) {
   if (!bytes.length) return new NativeImage()
   // A view's or <webview> guest's pixels are those of the window it is in.
   const win = contents.getOwnerBrowserWindow?.() ?? contents._win
-  const image = new NativeImage({ bytes, scaleFactor: win?._state?.scaleFactor || 1 })
+  let scaleFactor = win?._state?.scaleFactor || 1
+  // Chromium's screenshot is in device pixels of the page, whose scale need
+  // not be the window's: take it from the viewport's size in CSS pixels.
+  if (webviewRuntime() === 'cef') scaleFactor = (await cefPageScale(contents._label, bytes)) ?? scaleFactor
+  const image = new NativeImage({ bytes, scaleFactor })
   if (rect && typeof rect === 'object' && (rect.width > 0 || rect.height > 0)) return image.crop(rect)
   return image
 }

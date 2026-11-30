@@ -53,7 +53,7 @@ pub struct Wants {
 impl Wants {
     pub fn from_events(events: &[String]) -> Self {
         let has = |names: &[&str]| events.iter().any(|e| names.contains(&e.as_str()));
-        if cfg!(windows) {
+        if cfg!(wry_webview2) {
             Wants {
                 request: has(&["onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders"]),
                 report: has(&["onResponseStarted", "onCompleted"]),
@@ -146,15 +146,10 @@ pub fn attach<R: Runtime>(
     let handle = app.clone();
     let label = label.to_string();
     let _ = window.with_webview(move |webview| {
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        ))]
+        let Some(webview) = crate::runtime::wry(&webview) else { return };
+        #[cfg(wry_gtk)]
         gtk::attach(&handle, &webview.inner(), &label);
-        #[cfg(windows)]
+        #[cfg(wry_webview2)]
         webview2::attach(&handle, &webview, &label, wants);
         let _ = (handle, label, webview);
     });
@@ -171,10 +166,15 @@ pub fn web_request_listeners<R: Runtime>(
     let state = app.state::<WebRequests>();
     for label in labels {
         state.set(&label, wants);
-        #[cfg(windows)]
+        #[cfg(wry_webview2)]
         if let Some(window) = crate::views::find(&app, &label) {
             let _ = window
-                .with_webview(move |webview| webview2::set_filter(&webview, &label, wants.request));
+                .with_webview(move |webview| {
+                    let Some(webview) = crate::runtime::wry(&webview) else { return };
+                    if let Some(webview) = crate::runtime::wry(&webview) {
+                        webview2::set_filter(webview, &label, wants.request)
+                    }
+                });
         }
     }
 }
@@ -193,21 +193,15 @@ pub fn web_request_respond<R: Runtime>(
         redirect_url,
         request_headers,
     };
-    #[cfg(windows)]
+    #[cfg(wry_webview2)]
     let _ = app.run_on_main_thread(move || webview2::answer(reply, answer));
-    #[cfg(not(windows))]
+    #[cfg(not(wry_webview2))]
     let _ = (app, reply, answer);
 }
 
 // --- Linux: WebKitGTK reports page requests ----------------------------------------------------
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
+#[cfg(wry_gtk)]
 pub mod gtk {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
@@ -325,11 +319,11 @@ pub mod gtk {
 
 // --- Windows: WebView2 holds requests until the main process answers ----------------------------
 
-#[cfg(windows)]
+#[cfg(wry_webview2)]
 pub mod webview2 {
     use super::*;
     use std::{cell::RefCell, collections::HashSet};
-    use tauri::webview::PlatformWebview;
+    use crate::runtime::WryWebview;
     use webview2_com::{
         take_pwstr, Microsoft::Web::WebView2::Win32::*, WebResourceRequestedEventHandler,
         WebResourceResponseReceivedEventHandler,
@@ -348,7 +342,7 @@ pub mod webview2 {
         static FILTERED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     }
 
-    fn core(webview: &PlatformWebview) -> Option<ICoreWebView2> {
+    fn core(webview: &WryWebview) -> Option<ICoreWebView2> {
         unsafe { webview.controller().CoreWebView2().ok() }
     }
 
@@ -397,7 +391,7 @@ pub mod webview2 {
     }
 
     /// Turn the `*` filter on or off (on the main thread).
-    pub fn set_filter(webview: &PlatformWebview, label: &str, on: bool) {
+    pub fn set_filter(webview: &WryWebview, label: &str, on: bool) {
         let Some(core) = core(webview) else {
             return;
         };
@@ -422,7 +416,7 @@ pub mod webview2 {
 
     pub fn attach<R: Runtime>(
         app: &AppHandle<R>,
-        webview: &PlatformWebview,
+        webview: &WryWebview,
         label: &str,
         wants: Wants,
     ) {
@@ -579,7 +573,7 @@ mod tests {
         let events = vec!["onCompleted".to_string()];
         assert!(Wants::from_events(&events).report);
         let events = vec!["onBeforeSendHeaders".to_string()];
-        assert_eq!(Wants::from_events(&events).request, cfg!(windows));
+        assert_eq!(Wants::from_events(&events).request, cfg!(wry_webview2));
     }
 
     #[test]

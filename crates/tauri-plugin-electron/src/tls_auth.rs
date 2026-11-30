@@ -57,15 +57,10 @@ pub fn attach<R: Runtime>(app: &AppHandle<R>, window: &tauri::Webview<R>, label:
     let handle = app.clone();
     let label = label.to_string();
     let _ = window.with_webview(move |webview| {
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        ))]
+        let Some(webview) = crate::runtime::wry(&webview) else { return };
+        #[cfg(wry_gtk)]
         gtk::attach(&handle, &webview.inner(), &label);
-        #[cfg(windows)]
+        #[cfg(wry_webview2)]
         webview2::attach(&handle, &webview, &label);
         let _ = (handle, label, webview);
     });
@@ -75,24 +70,11 @@ pub fn attach<R: Runtime>(app: &AppHandle<R>, window: &tauri::Webview<R>, label:
 /// password }` or `{ cancel }` (login), `{ certificate: index }` (-1: none).
 #[tauri::command]
 pub fn tls_auth_respond<R: Runtime>(app: AppHandle<R>, id: u32, answer: Value) {
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
+    #[cfg(wry_gtk)]
     let _ = app.run_on_main_thread(move || gtk::answer(id, &answer));
-    #[cfg(windows)]
+    #[cfg(wry_webview2)]
     let _ = app.run_on_main_thread(move || webview2::answer(id, &answer));
-    #[cfg(not(any(
-        windows,
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
+    #[cfg(not(any(wry_webview2, wry_gtk )))]
     let _ = (app, id, answer);
 }
 
@@ -111,13 +93,7 @@ pub fn host_of(url: &str) -> Option<String> {
 
 // --- Linux: WebKitGTK -----------------------------------------------------------------------------
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
+#[cfg(wry_gtk)]
 pub mod gtk {
     use super::*;
     use std::{cell::RefCell, collections::HashMap};
@@ -278,11 +254,11 @@ pub mod gtk {
 
 // --- Windows: WebView2 ----------------------------------------------------------------------------
 
-#[cfg(windows)]
+#[cfg(wry_webview2)]
 pub mod webview2 {
     use super::*;
     use std::{cell::RefCell, collections::HashMap};
-    use tauri::webview::PlatformWebview;
+    use crate::runtime::WryWebview;
     use webview2_com::{
         take_pwstr, BasicAuthenticationRequestedEventHandler,
         ClientCertificateRequestedEventHandler, Microsoft::Web::WebView2::Win32::*,
@@ -359,7 +335,7 @@ pub mod webview2 {
         out
     }
 
-    pub fn attach<R: Runtime>(app: &AppHandle<R>, webview: &PlatformWebview, label: &str) {
+    pub fn attach<R: Runtime>(app: &AppHandle<R>, webview: &WryWebview, label: &str) {
         let Ok(core) = (unsafe { webview.controller().CoreWebView2() }) else {
             return;
         };
@@ -578,13 +554,7 @@ mod tests {
         assert_eq!(host_of("nope"), None);
     }
 
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
+    #[cfg(wry_gtk)]
     #[test]
     fn tls_flags_have_names() {
         use webkit2gtk::gio::TlsCertificateFlags as F;

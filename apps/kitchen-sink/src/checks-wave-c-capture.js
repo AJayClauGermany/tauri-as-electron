@@ -121,6 +121,67 @@ export const waveCCaptureChecks = [
     return `${size.width} × ${size.height}`
   }, { show: false }) },
 
+  // --- experimental/cef: what only Chromium has (Electron, and Tauri on the CEF runtime) ------------------
+  { id: 'webContents.debugger (Chrome DevTools Protocol)', run: () => withWindow(async (win) => {
+    const debug = win.webContents.debugger
+    // The system webviews have no DevTools Protocol: a NotImplementedError ("unsupported").
+    debug.attach('1.3')
+    try {
+      assert(debug.isAttached(), 'isAttached after attach')
+      let again = null
+      try { debug.attach() } catch (error) { again = error }
+      assert(again, 'a second attach throws')
+      const methods = []
+      debug.on('message', (_event, method) => methods.push(method))
+      const evaluated = await debug.sendCommand('Runtime.evaluate', { expression: '6 * 7' })
+      assert(evaluated.result?.value === 42, `Runtime.evaluate: ${JSON.stringify(evaluated)}`)
+      await debug.sendCommand('Page.enable')
+      const loaded = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`no Page.loadEventFired; got ${methods.join(', ')}`)), 10000)
+        debug.on('message', (_event, method) => {
+          if (method !== 'Page.loadEventFired') return
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+      await debug.sendCommand('Page.reload')
+      await loaded
+      const failed = await debug.sendCommand('Nope.nope').then(() => null, (error) => error)
+      assert(failed instanceof Error, 'an unknown method rejects')
+      const detached = waitFor(debug, 'detach')
+      debug.detach()
+      const [, reason] = await detached
+      assert(!debug.isAttached(), 'detached')
+      return `6 * 7 = 42; ${new Set(methods).size} kinds of events (Page.loadEventFired among them); unknown method: ${failed.message.slice(0, 40)}; detach: ${reason}`
+    } finally {
+      if (debug.isAttached()) debug.detach()
+    }
+  }) },
+
+  { id: 'webContents.printToPDF (preferCSSPageSize, headerTemplate)', run: () => withWindow(async (win) => {
+    await win.webContents.executeJavaScript(`(() => {
+      const style = document.createElement('style')
+      style.textContent = '@page { size: A5 }'
+      document.head.append(style)
+      return 1
+    })()`)
+    const plain = await win.webContents.printToPDF({ pageSize: 'Letter', preferCSSPageSize: true })
+    const info = pdfInfo(plain)
+    // A5 is 420 × 595 pt. The system webviews keep the pageSize option.
+    if (info.width === 612) throw unsupported('the webview ignores preferCSSPageSize (Chromium only)')
+    assert(Math.abs(info.width - 420) <= 1 && Math.abs(info.height - 595) <= 1, `page ${info.width} × ${info.height} pt`)
+    const withHeader = await win.webContents.printToPDF({
+      pageSize: 'A4',
+      displayHeaderFooter: true,
+      margins: { top: 1, bottom: 1, left: 0.4, right: 0.4 },
+      headerTemplate: '<div style="font-size: 10px; width: 100%; text-align: center">kitchen header <span class="pageNumber"></span></div>',
+      footerTemplate: '<div></div>',
+    })
+    assert(Buffer.from(withHeader).subarray(0, 5).toString('latin1') === '%PDF-', 'a PDF')
+    assert(withHeader.length !== plain.length, 'the header changes the document')
+    return `@page A5 → ${info.width} × ${info.height} pt; with a header template ${withHeader.length} bytes`
+  }) },
+
   // --- C9: desktopCapturer --------------------------------------------------------------------------------
   { id: 'desktopCapturer.getSources (screen)', run: async () => {
     const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 160, height: 120 } })

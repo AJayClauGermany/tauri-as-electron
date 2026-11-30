@@ -12,7 +12,10 @@ links = "tauri-plugin-electron"
 # The defaults match what Electron offers out of the box; the rest is opt-in,
 # like in Electron.
 [features]
-default = [
+default = ["wry", "electron-defaults"]
+# What Electron offers out of the box, without a webview runtime: an app on CEF
+# sets `default-features = false` and lists this next to `cef`.
+electron-defaults = [
   "dialog",
   "clipboard",
   "notification",
@@ -27,6 +30,13 @@ default = [
   "safe-storage",
   "desktop-capturer",
 ]
+# --- webview runtime (experimental/cef branch) ----------------------------------------
+# Exactly one is used: `wry` (the system webview: WebKitGTK, WKWebView, WebView2) or
+# `cef` (bundled Chromium, tauri-runtime-cef). `Builder::install` selects it; with
+# both enabled, CEF wins. For CEF, set `default-features = false` and list `cef`
+# next to the features you keep. See docs/CEF.md.
+wry = ["dep:tauri-runtime-wry", "dep:webkit2gtk", "dep:webview2-com"]
+cef = ["dep:tauri-runtime-cef"]
 # dialog.* (including the *Sync variants)
 dialog = ["dep:tauri-plugin-dialog"]
 # clipboard.*
@@ -68,9 +78,9 @@ single-instance = ["dep:tauri-plugin-single-instance"]
 updater = ["dep:tauri-plugin-updater"]
 # webContents.openDevTools() in release builds (Tauri's `devtools` feature; uses
 # private APIs on macOS, so not App Store compatible).
-devtools = ["tauri/devtools"]
+devtools = ["tauri/devtools", "tauri-runtime-wry?/devtools", "tauri-runtime-cef?/devtools"]
 # session.setProxy on macOS (needs macOS 14; Tauri's `macos-proxy` feature).
-macos-proxy = ["tauri/macos-proxy"]
+macos-proxy = ["tauri-runtime-wry?/macos-proxy"]
 # WebContentsView, BrowserView and the <webview> tag, as child webviews of a
 # window (Tauri's multi-webview API, `Window::add_child`). Opt-in, although
 # five of the surveyed chat apps are built on it: it needs Tauri's `unstable`
@@ -79,7 +89,7 @@ macos-proxy = ["tauri/macos-proxy"]
 # child webview sized to the window, a mode with fewer users than the
 # default). On Linux it also uses gtk (already in the build through Tauri) to
 # lay views over the window's webview and to keep frameless windows resizable.
-child-webviews = ["tauri/unstable"]
+child-webviews = ["tauri/unstable", "tauri-runtime-wry?/unstable", "tauri-runtime-cef?/unstable"]
 
 # --- Node built-ins backed by Rust ---------------------------------------------------
 # Not in `default`: apps list them explicitly in src-tauri/Cargo.toml (the
@@ -116,6 +126,10 @@ tauri-plugin = { version = "2", features = ["build"] }
 [dependencies]
 # image-png / image-ico: icons passed as bytes (nativeImage, Tray, BrowserWindow#setIcon).
 tauri = { version = "2", features = ["image-png", "image-ico"] }
+# The webview runtime (features `wry` / `cef`); both come from Tauri's CEF tag
+# through the workspace's [patch.crates-io].
+tauri-runtime-wry = { version = "2", optional = true }
+tauri-runtime-cef = { version = "0.1", optional = true }
 tauri-plugin-os = "2"
 tauri-plugin-process = "2"
 tauri-plugin-dialog = { version = "2", optional = true }
@@ -156,7 +170,7 @@ libc = "0.2"
 # WebKitGTK webviews of BrowserWindows: downloads and permission requests
 # (the version wry uses, so nothing more is built).
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"], optional = true }
 # printToPDF's print settings and capturePage's snapshot, and the views of
 # feature child-webviews (the versions webkit2gtk uses).
 gtk = "0.18"
@@ -168,7 +182,7 @@ x11rb = { version = "0.13", optional = true }
 # HTTP authentication, printToPDF / capturePage / screen sharing, and GDI for
 # desktopCapturer (the versions wry uses, so nothing more is built).
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.39"
+webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # keytar's findCredentials on Windows (feature keytar): CredEnumerateW, which keyring lacks.
 windows-sys = { version = "0.60", optional = true, features = ["Win32_Foundation", "Win32_Security_Credentials"] }
