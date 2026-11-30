@@ -55,6 +55,10 @@
     "./diagnostics_channel": "./packages/tauri-electron/src/node/diagnostics-channel.js",
     "./tty": "./packages/tauri-electron/src/node/tty.js",
     "./domain": "./packages/tauri-electron/src/node/domain.js",
+    "./v8": "./packages/tauri-electron/src/node/v8.js",
+    "./cluster": "./packages/tauri-electron/src/node/cluster.js",
+    "./inspector": "./packages/tauri-electron/src/node/inspector.js",
+    "./inspector/promises": "./packages/tauri-electron/src/node/inspector-promises.js",
     "./net": "./packages/tauri-electron/src/node/net.js",
     "./tls": "./packages/tauri-electron/src/node/tls.js",
     "./dgram": "./packages/tauri-electron/src/node/dgram.js",
@@ -69,7 +73,8 @@
     "./keytar": "./packages/tauri-electron/src/native/keytar.js",
     "./better-sqlite3": "./packages/tauri-electron/src/native/better-sqlite3.js",
     "./sqlite3": "./packages/tauri-electron/src/native/sqlite3.js",
-    "./node-pty": "./packages/tauri-electron/src/native/node-pty.js"
+    "./node-pty": "./packages/tauri-electron/src/native/node-pty.js",
+    "./ws": "./packages/tauri-electron/src/native/ws.js"
   },
   "bin": {
     "create-tauri-electron-app": "./scripts/create-app.mjs"
@@ -99,6 +104,8 @@
     "create-app": "node scripts/create-app.mjs"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
     "@tauri-apps/api": "^2.12.0",
     "@tauri-apps/plugin-autostart": "^2.7.0",

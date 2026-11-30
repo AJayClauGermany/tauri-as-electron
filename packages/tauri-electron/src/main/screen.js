@@ -172,6 +172,14 @@ class Screen extends EventEmitter {
   dipToScreenPoint(point) {
     return point
   }
+
+  screenToDipRect(_window, rect) {
+    return rect
+  }
+
+  dipToScreenRect(_window, rect) {
+    return rect
+  }
 }
 
 /** The cursor in physical pixels, from tauri-plugin-electron's synchronous bridge. */

@@ -45,7 +45,13 @@ import dns from './dns.js'
 import dnsPromises from './dns-promises.js'
 import vm from './vm.js'
 import workerThreads from './worker-threads.js'
+import v8 from './v8.js'
+import cluster from './cluster.js'
+import inspector from './inspector.js'
+import inspectorPromises from './inspector-promises.js'
 import { registerNodeModule } from '../require.js'
+import { extendProcess } from './process-node.js'
+import WebSocket from '../native/ws.js'
 
 export const nodeModules = {
   fs,
@@ -89,6 +95,10 @@ export const nodeModules = {
   'dns/promises': dnsPromises,
   vm,
   worker_threads: workerThreads,
+  v8,
+  cluster,
+  inspector,
+  'inspector/promises': inspectorPromises,
 }
 
 const NODE_VERSION = '22.0.0'
@@ -105,6 +115,8 @@ export function installNodeLayer({ timers: nodeTimers = true } = {}) {
   if (installed) return
   installed = true
   for (const [name, exports] of Object.entries(nodeModules)) registerNodeModule(name, exports)
+  // Not a built-in: the `ws` package, which runs on net / tls / http above (require('ws') is the WebSocket class).
+  registerNodeModule('ws', WebSocket)
   if (typeof globalThis.global === 'undefined') globalThis.global = globalThis
   if (nodeTimers) installTimerGlobals(globalThis)
   else if (typeof globalThis.setImmediate !== 'function') Object.assign(globalThis, { setImmediate, clearImmediate })
@@ -116,4 +128,8 @@ export function installNodeLayer({ timers: nodeTimers = true } = {}) {
     processShim.versions.node = NODE_VERSION
     processShim.version = `v${NODE_VERSION}`
   }
+  // kill, memoryUsage, cpuUsage, getuid, chdir, umask and stdout / stderr on
+  // the app's real descriptors (not in worker threads, whose runtime gives
+  // them their own process: ../worker/runtime.js).
+  if (typeof document !== 'undefined') extendProcess(nodeModules)
 }

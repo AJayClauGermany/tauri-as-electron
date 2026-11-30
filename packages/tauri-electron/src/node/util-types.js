@@ -32,6 +32,7 @@ export const isUint32Array = (value) => typedArrayTag(value) === 'Uint32Array'
 export const isInt8Array = (value) => typedArrayTag(value) === 'Int8Array'
 export const isInt16Array = (value) => typedArrayTag(value) === 'Int16Array'
 export const isInt32Array = (value) => typedArrayTag(value) === 'Int32Array'
+export const isFloat16Array = (value) => typedArrayTag(value) === 'Float16Array'
 export const isFloat32Array = (value) => typedArrayTag(value) === 'Float32Array'
 export const isFloat64Array = (value) => typedArrayTag(value) === 'Float64Array'
 export const isBigInt64Array = (value) => typedArrayTag(value) === 'BigInt64Array'
@@ -52,13 +53,14 @@ export const isCryptoKey = (value) => tag(value) === 'CryptoKey'
 // Not observable from JavaScript in a webview.
 export const isProxy = () => false
 export const isExternal = () => false
-export const isKeyObject = () => false
+// crypto's KeyObject carries this tag (./crypto-keys.js); checked by tag so that crypto is not loaded here.
+export const isKeyObject = (value) => Object.prototype.toString.call(value) === '[object KeyObject]'
 
 const types = {
   isPromise, isRegExp, isDate, isMap, isSet, isWeakMap, isWeakSet, isMapIterator, isSetIterator,
   isArrayBuffer, isSharedArrayBuffer, isAnyArrayBuffer, isArrayBufferView, isDataView, isTypedArray,
   isUint8Array, isUint8ClampedArray, isUint16Array, isUint32Array, isInt8Array, isInt16Array, isInt32Array,
-  isFloat32Array, isFloat64Array, isBigInt64Array, isBigUint64Array, isNativeError, isArgumentsObject,
+  isFloat16Array, isFloat32Array, isFloat64Array, isBigInt64Array, isBigUint64Array, isNativeError, isArgumentsObject,
   isGeneratorObject, isAsyncFunction, isGeneratorFunction, isNumberObject, isStringObject, isBooleanObject,
   isBigIntObject, isSymbolObject, isBoxedPrimitive, isModuleNamespaceObject, isCryptoKey, isProxy,
   isExternal, isKeyObject,

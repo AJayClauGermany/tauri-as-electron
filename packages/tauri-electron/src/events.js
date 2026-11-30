@@ -4,20 +4,48 @@
  * objects (app, BrowserWindow, ipcMain, …) are built on.
  */
 import { EventEmitter } from './internal/emitter.js'
+import { AsyncResource } from './node/async-hooks.js'
 
-/** Node's `events.once(emitter, name)`: resolves with the event arguments. */
-export function once(emitter, name) {
+function abortError(signal) {
+  const error = new Error('The operation was aborted', { cause: signal?.reason })
+  error.name = 'AbortError'
+  error.code = 'ABORT_ERR'
+  return error
+}
+
+/**
+ * Node's `events.once(emitter, name[, { signal }])`: resolves with the event
+ * arguments; rejects on 'error', or when the signal aborts. `emitter` may be
+ * an EventTarget too (the promise then resolves with `[event]`).
+ */
+export function once(emitter, name, options) {
+  const signal = options?.signal
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError(signal))
+      return
+    }
+    const target = typeof emitter.once !== 'function' && typeof emitter.addEventListener === 'function'
+    const onAbort = () => {
+      if (target) emitter.removeEventListener(name, onEvent)
+      else emitter.off?.(name, onEvent)
+      if (!target && name !== 'error') emitter.off?.('error', onError)
+      reject(abortError(signal))
+    }
     const onError = (error) => {
       emitter.off?.(name, onEvent)
+      signal?.removeEventListener('abort', onAbort)
       reject(error)
     }
     const onEvent = (...args) => {
-      if (name !== 'error') emitter.off?.('error', onError)
+      if (!target && name !== 'error') emitter.off?.('error', onError)
+      signal?.removeEventListener('abort', onAbort)
       resolve(args)
     }
-    emitter.once(name, onEvent)
-    if (name !== 'error') emitter.once?.('error', onError)
+    if (target) emitter.addEventListener(name, onEvent, { once: true })
+    else emitter.once(name, onEvent)
+    if (!target && name !== 'error') emitter.once?.('error', onError)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -83,6 +111,70 @@ export function getEventListeners(emitter, name) {
 
 export function setMaxListeners() {}
 
+/**
+ * Node's `events.getMaxListeners(emitterOrTarget)`. tauri-electron's
+ * emitters have no limit (Infinity: they never warn about leaks); an
+ * EventTarget reports Node's default.
+ */
+export function getMaxListeners(emitterOrTarget) {
+  if (typeof emitterOrTarget?.getMaxListeners === 'function') return emitterOrTarget.getMaxListeners()
+  if (typeof EventTarget !== 'undefined' && emitterOrTarget instanceof EventTarget) return defaultMaxListeners
+  const error = new TypeError('The "emitter" argument must be an instance of EventEmitter or EventTarget.')
+  error.code = 'ERR_INVALID_ARG_TYPE'
+  throw error
+}
+
+/** Whether the deprecated `domain` module took over emitters: never here. */
+export const usingDomains = false
+
+const kAsyncResource = Symbol('kAsyncResource')
+
+/**
+ * Node's `events.EventEmitterAsyncResource`: an emitter whose listeners run
+ * in its AsyncResource's scope (which, like all of async_hooks here, tracks
+ * nothing beyond the synchronous call).
+ */
+export class EventEmitterAsyncResource extends EventEmitter {
+  constructor(options = undefined) {
+    let name
+    if (typeof options === 'string') {
+      name = options
+      options = undefined
+    } else {
+      if (new.target === EventEmitterAsyncResource && typeof options?.name !== 'string') {
+        const error = new TypeError(`The "options.name" property must be of type string. Received ${options?.name === null ? 'null' : typeof options?.name}`)
+        error.code = 'ERR_INVALID_ARG_TYPE'
+        throw error
+      }
+      name = options?.name || new.target.name
+    }
+    super()
+    const resource = new AsyncResource(name, options)
+    Object.defineProperty(resource, 'eventEmitter', { get: () => this, enumerable: false })
+    this[kAsyncResource] = resource
+  }
+
+  emit(event, ...args) {
+    return this.asyncResource.runInAsyncScope(super.emit, this, event, ...args)
+  }
+
+  emitDestroy() {
+    this.asyncResource.emitDestroy()
+  }
+
+  get asyncId() {
+    return this.asyncResource.asyncId()
+  }
+
+  get triggerAsyncId() {
+    return this.asyncResource.triggerAsyncId()
+  }
+
+  get asyncResource() {
+    return this[kAsyncResource]
+  }
+}
+
 /** Node's `events.addAbortListener(signal, listener)`: returns a disposable. */
 export function addAbortListener(signal, listener) {
   if (signal.aborted) queueMicrotask(() => listener())
@@ -100,7 +192,10 @@ Object.assign(EventEmitter, {
   listenerCount,
   getEventListeners,
   setMaxListeners,
+  getMaxListeners,
   addAbortListener,
+  usingDomains,
+  EventEmitterAsyncResource,
   captureRejections: false,
   init() {
     EventEmitter.call(this)

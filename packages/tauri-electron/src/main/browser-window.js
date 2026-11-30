@@ -48,7 +48,11 @@ const isMac = platform === 'darwin'
 
 /** Events the renderer bootstrap only reports while the main process listens for them. */
 // `menu-bar-alt` is internal: Alt pressed alone, for autoHideMenuBar.
-const RENDERER_EVENTS = new Set(['context-menu', 'before-input-event', 'console-message', 'will-navigate', 'will-frame-navigate', 'zoom-changed', 'menu-bar-alt'])
+const RENDERER_EVENTS = new Set([
+  'context-menu', 'before-input-event', 'console-message', 'will-navigate', 'will-frame-navigate', 'zoom-changed', 'menu-bar-alt',
+  // Reported by the renderer bootstrap only while something listens.
+  'page-favicon-updated', 'update-target-url', 'media-started-playing', 'media-paused', 'audio-state-changed',
+])
 
 /**
  * Turn a loadFile() path into an app-relative URL Tauri understands. Real
@@ -206,6 +210,76 @@ class WebFrameMain {
   toJSON() { return { url: this.url, origin: this.origin, routingId: this.routingId, processId: this.processId } }
 }
 
+
+// Electron's vibrancy types → Tauri's (NSVisualEffectView materials).
+const VIBRANCY = {
+  titlebar: 'titlebar', selection: 'selection', menu: 'menu', popover: 'popover', sidebar: 'sidebar', header: 'headerView',
+  sheet: 'sheet', window: 'windowBackground', hud: 'hudWindow', 'fullscreen-ui': 'fullScreenUI', tooltip: 'tooltip',
+  content: 'contentBackground', 'under-window': 'underWindowBackground', 'under-page': 'underPageBackground',
+  // Removed from Electron, still found in older apps.
+  'appearance-based': 'appearanceBased', light: 'light', dark: 'dark', 'medium-light': 'mediumLight', 'ultra-dark': 'ultraDark',
+}
+const MATERIAL = { mica: 'mica', acrylic: 'acrylic', tabbed: 'tabbed' }
+const EFFECT_STATE = { followWindow: 'followsWindowActiveState', active: 'active', inactive: 'inactive' }
+
+/**
+ * `vibrancy` (macOS) / `backgroundMaterial` (Windows 11) → Tauri's window
+ * effects, or null for none. The page must leave its background transparent
+ * for the material to show, as in Electron.
+ */
+export function windowEffects(vibrancy, material, state) {
+  const effect = VIBRANCY[vibrancy] ?? MATERIAL[material]
+  if (!effect) return null
+  const effects = { effects: [effect] }
+  if (EFFECT_STATE[state]) effects.state = EFFECT_STATE[state]
+  return effects
+}
+
+/**
+ * Runs in the page for webContents.sendInputEvent (serialized with
+ * Function#toString, so it must not use anything from this module).
+ */
+function dispatchInputEvent(input) {
+  const has = (name) => (input.modifiers ?? []).some((m) => String(m).toLowerCase() === name)
+  const modifiers = { shiftKey: has('shift'), ctrlKey: has('control') || has('ctrl'), altKey: has('alt'), metaKey: has('meta') || has('cmd') || has('command') }
+  const type = String(input.type)
+  if (type === 'keyDown' || type === 'rawKeyDown' || type === 'keyUp' || type === 'char') {
+    const target = document.activeElement ?? document.body
+    const key = String(input.keyCode ?? '')
+    if (type === 'char') {
+      // Typing: the text goes where the caret is.
+      if (!document.execCommand('insertText', false, key)) target.dispatchEvent(new InputEvent('input', { data: key, inputType: 'insertText', bubbles: true }))
+      return
+    }
+    const named = { enter: 'Enter', return: 'Enter', tab: 'Tab', space: ' ', backspace: 'Backspace', delete: 'Delete', escape: 'Escape', esc: 'Escape', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown' }
+    const value = named[key.toLowerCase()] ?? key
+    const code = /^[a-z]$/i.test(value) ? `Key${value.toUpperCase()}` : /^[0-9]$/.test(value) ? `Digit${value}` : value === ' ' ? 'Space' : value
+    target.dispatchEvent(new KeyboardEvent(type === 'keyUp' ? 'keyup' : 'keydown', { key: value, code, bubbles: true, cancelable: true, composed: true, ...modifiers }))
+    return
+  }
+  const names = { mouseDown: 'mousedown', mouseUp: 'mouseup', mouseMove: 'mousemove', mouseEnter: 'mouseover', mouseLeave: 'mouseout', contextMenu: 'contextmenu', mouseWheel: 'wheel' }
+  const name = names[type]
+  if (!name) return
+  const x = Number(input.x) || 0
+  const y = Number(input.y) || 0
+  const target = document.elementFromPoint(x, y) ?? document.body
+  const button = { left: 0, middle: 1, right: 2 }[input.button ?? 'left'] ?? 0
+  const init = { clientX: x, clientY: y, screenX: input.globalX ?? x, screenY: input.globalY ?? y, button, buttons: name === 'mousedown' ? 1 << button : 0, detail: input.clickCount ?? 1, bubbles: true, cancelable: true, composed: true, view: window, ...modifiers }
+  if (name === 'wheel') {
+    target.dispatchEvent(new WheelEvent('wheel', { ...init, deltaX: -(input.deltaX ?? 0), deltaY: -(input.deltaY ?? 0) }))
+    return
+  }
+  target.dispatchEvent(new MouseEvent(name, init))
+  const state = (window.__tauriElectronInput ??= {})
+  if (name === 'mousedown') {
+    state.down = target
+    if (typeof target.focus === 'function') target.focus()
+  } else if (name === 'mouseup') {
+    if (state.down === target && button === 0) target.dispatchEvent(new MouseEvent('click', init))
+    state.down = null
+  }
+}
+
 export class WebContents extends EventEmitter {
   constructor(win) {
     super()
@@ -341,8 +415,30 @@ export class WebContents extends EventEmitter {
         const queue = this._queue.splice(0)
         for (const message of queue) this._post(message)
         if (!hasNativePlugin()) this.navigationHistory._onNavigate(this._url, this._title)
+        this.emit('did-frame-finish-load', createEvent(), true, this.getProcessId(), this.mainFrame.routingId)
         this.emit('did-finish-load', createEvent())
         this._win._onDidFinishLoad()
+        break
+      }
+      case 'page-favicon-updated':
+        this.emit('page-favicon-updated', createEvent(), data.favicons ?? [])
+        break
+      case 'update-target-url':
+        this.emit('update-target-url', createEvent(), data.url ?? '')
+        break
+      case 'media-started-playing':
+      case 'media-paused':
+        this.emit(name, createEvent())
+        break
+      case 'audio-state-changed':
+        this._audible = Boolean(data.audible)
+        this.emit('audio-state-changed', createEvent({ audible: this._audible }))
+        break
+      case 'html-full-screen': {
+        // element.requestFullscreen() in the page; also a window event in Electron.
+        const which = data.entered ? 'enter-html-full-screen' : 'leave-html-full-screen'
+        this.emit(which, createEvent())
+        this._win.emit(which, createEvent())
         break
       }
       case 'page-title-updated': {
@@ -386,8 +482,9 @@ export class WebContents extends EventEmitter {
         this._win._onMenuBarAlt()
         break
       case 'before-input-event':
-        // Reported after the fact: preventDefault() cannot stop the page from seeing it.
-        this.emit('before-input-event', createEvent(), data)
+        // Without the synchronous bridge the page reports the key after the
+        // fact: preventDefault() cannot keep it from the page then.
+        this._onBeforeInput(data)
         break
       case 'console-message': {
         const levels = { verbose: 0, debug: 0, info: 1, log: 1, warning: 2, warn: 2, error: 3 }
@@ -414,9 +511,22 @@ export class WebContents extends EventEmitter {
     }
   }
 
+  /**
+   * A key event the page is about to handle (asked synchronously by the
+   * renderer bootstrap). True when a listener called preventDefault(): the
+   * page then never sees the key, as in Electron.
+   */
+  _onBeforeInput(input) {
+    const event = createEvent()
+    this.emit('before-input-event', event, input)
+    return event.defaultPrevented
+  }
+
   /** Page loads reported by tauri-plugin-electron (every page, including remote ones). */
   _onPageLoad(kind, url) {
     if (kind === 'started') {
+      // A new load: whatever failed before is over (its error page may never have loaded).
+      if (this._failedLoad !== undefined && this._failedLoad !== url) this._failedLoad = undefined
       this._loading = true
       this._url = url
       this.emit('did-start-loading', createEvent())
@@ -424,8 +534,17 @@ export class WebContents extends EventEmitter {
       return
     }
     this._loading = false
+    if (this._failedLoad !== undefined) {
+      // The webview's error page for a load that failed ('did-fail-load' was
+      // emitted, see ./tls-auth.js): not a page of the app's, and no load.
+      this._failedLoad = undefined
+      this._alive = false
+      this.emit('did-stop-loading', createEvent())
+      return
+    }
     this._url = url
     this.navigationHistory._onNavigate(url, this._title)
+    this.emit('did-frame-navigate', createEvent({ url }), url, 200, 'OK', true, this.getProcessId(), this.mainFrame.routingId)
     this.emit('did-navigate', createEvent({ url }), url, 200, 'OK')
     if (!this._win._hasBootstrap(url)) {
       // Nothing to talk to on this page (the last one's `unload` can be lost
@@ -733,8 +852,9 @@ export class WebContents extends EventEmitter {
   get audioMuted() { return this._audioMuted }
   set audioMuted(value) { this.setAudioMuted(value) }
 
+  /** From the page's media elements (the renderer bootstrap reports them while 'audio-state-changed' is listened to). */
   isCurrentlyAudible() {
-    return false
+    return Boolean(this._audible)
   }
 
   setUserAgent(userAgent) {
@@ -760,6 +880,52 @@ export class WebContents extends EventEmitter {
   get backgroundThrottling() { return this.getBackgroundThrottling() }
   set backgroundThrottling(value) { this.setBackgroundThrottling(value) }
 
+  /**
+   * Synthesized input: DOM events dispatched in the page (keyboard events on
+   * the focused element, mouse events on the element at `x`, `y`; `char`
+   * inserts its text). They are not trusted events, so default actions that
+   * need a real user gesture do not happen; 'mouseUp' after 'mouseDown' on
+   * the same element also clicks it, and focuses it as a real click does.
+   */
+  sendInputEvent(input) {
+    if (!input || typeof input.type !== 'string') throw new TypeError('Invalid event object')
+    this.executeJavaScript(`(${dispatchInputEvent})(${JSON.stringify(input)})`).catch(report('webContents.sendInputEvent'))
+  }
+
+  /** One frame per page: a message for the main frame is `send()`; other frames do not exist here. */
+  sendToFrame(frameId, channel, ...args) {
+    const id = Array.isArray(frameId) ? frameId[1] : frameId
+    if (id === this.mainFrame.routingId) this.send(channel, ...args)
+  }
+
+  get focusedFrame() { return this.mainFrame }
+  setZoomMode(mode) { this._zoomMode = mode }
+  getZoomMode() { return this._zoomMode ?? 'default' }
+  get zoomMode() { return this.getZoomMode() }
+  set zoomMode(mode) { this.setZoomMode(mode) }
+  isBeingCaptured() { return false }
+  isPainting() { return false }
+  startPainting() {}
+  stopPainting() {}
+  setImageAnimationPolicy() {}
+  showDefinitionForSelection() {}
+  getAllSharedWorkers() { return [] }
+  inspectSharedWorker() {}
+  inspectSharedWorkerById() {}
+  inspectServiceWorker() {}
+  setDevToolsWebContents() {}
+  setDevToolsTitle() {}
+  getDevToolsTitle() { return '' }
+  addWorkSpace() {}
+  removeWorkSpace() {}
+  setCaretBrowsingEnabled(enabled) { this._caretBrowsing = Boolean(enabled) }
+  isCaretBrowsingEnabled() { return Boolean(this._caretBrowsing) }
+  get caretBrowsingEnabled() { return this.isCaretBrowsingEnabled() }
+  set caretBrowsingEnabled(enabled) { this.setCaretBrowsingEnabled(enabled) }
+  setWebRTCUDPPortRange(range) { this._webRTCUDPPortRange = range }
+  getWebRTCUDPPortRange() { return this._webRTCUDPPortRange ?? { min: 0, max: 0 } }
+  get frameRate() { return this.getFrameRate() }
+  set frameRate(fps) { this.setFrameRate(fps) }
   setIgnoreMenuShortcuts() {}
   setWebRTCIPHandlingPolicy(policy) { this._webRTCIPHandlingPolicy = policy }
   getWebRTCIPHandlingPolicy() { return this._webRTCIPHandlingPolicy ?? 'default' }
@@ -975,6 +1141,8 @@ export class BrowserWindow extends EventEmitter {
     }
     if (o.trafficLightPosition) native.trafficLightPosition = new LogicalPosition(o.trafficLightPosition.x, o.trafficLightPosition.y)
     if (o.tabbingIdentifier) native.tabbingIdentifier = o.tabbingIdentifier
+    const effects = windowEffects(isMac ? o.vibrancy : null, isMac ? null : o.backgroundMaterial, o.visualEffectState)
+    if (effects) native.windowEffects = effects
     if (prefs.backgroundThrottling === false) native.backgroundThrottling = 'disabled'
     if (prefs.javascript === false) native.javascriptDisabled = true
     if (prefs.zoomFactor) this.webContents._zoomFactor = prefs.zoomFactor
@@ -1180,6 +1348,14 @@ export class BrowserWindow extends EventEmitter {
       if (!maximized && !minimized && !fullscreen) this._normalBounds = { x: s.x, y: s.y, width: s.width, height: s.height }
       if (reason === 'resize') this.emit('resize', createEvent())
       if (reason === 'move') this.emit('move', createEvent())
+      // 'resized' / 'moved': once, when the resize or move has ended.
+      if (reason === 'resize' || reason === 'move') {
+        const settled = reason === 'resize' ? 'resized' : 'moved'
+        clearTimeout(this._settleTimers?.[settled])
+        ;(this._settleTimers ??= {})[settled] = setTimeout(() => {
+          if (!this._destroyed) this.emit(settled, createEvent())
+        }, 250)
+      }
       if (maximized !== before.maximized) this.emit(maximized ? 'maximize' : 'unmaximize', createEvent())
       if (minimized !== before.minimized) this.emit(minimized ? 'minimize' : 'restore', createEvent())
       if (fullscreen !== before.fullscreen) this.emit(fullscreen ? 'enter-full-screen' : 'leave-full-screen', createEvent())
@@ -1381,6 +1557,9 @@ export class BrowserWindow extends EventEmitter {
     return this.isFullScreen()
   }
 
+  get simpleFullScreen() { return this.isSimpleFullScreen() }
+  set simpleFullScreen(flag) { this.setSimpleFullScreen(flag) }
+
   setFullScreenable(flag) {
     this._state.fullscreenable = Boolean(flag)
   }
@@ -1388,6 +1567,9 @@ export class BrowserWindow extends EventEmitter {
   isFullScreenable() {
     return this._state.fullscreenable
   }
+
+  get fullScreenable() { return this.isFullScreenable() }
+  set fullScreenable(flag) { this.setFullScreenable(flag) }
 
   setKiosk(flag) {
     this._state.kiosk = Boolean(flag)
@@ -1397,6 +1579,9 @@ export class BrowserWindow extends EventEmitter {
   isKiosk() {
     return this._state.kiosk
   }
+
+  get kiosk() { return this.isKiosk() }
+  set kiosk(flag) { this.setKiosk(flag) }
 
   // --- title -------------------------------------------------------------------
 
@@ -1518,6 +1703,9 @@ export class BrowserWindow extends EventEmitter {
     return this._state.movable
   }
 
+  get movable() { return this.isMovable() }
+  set movable(flag) { this.setMovable(flag) }
+
   setMinimizable(flag) {
     this._state.minimizable = Boolean(flag)
     this._call((n) => n.setMinimizable(Boolean(flag)), 'setMinimizable')
@@ -1526,6 +1714,9 @@ export class BrowserWindow extends EventEmitter {
   isMinimizable() {
     return this._state.minimizable
   }
+
+  get minimizable() { return this.isMinimizable() }
+  set minimizable(flag) { this.setMinimizable(flag) }
 
   setMaximizable(flag) {
     this._state.maximizable = Boolean(flag)
@@ -1536,6 +1727,9 @@ export class BrowserWindow extends EventEmitter {
     return this._state.maximizable
   }
 
+  get maximizable() { return this.isMaximizable() }
+  set maximizable(flag) { this.setMaximizable(flag) }
+
   setClosable(flag) {
     this._state.closable = Boolean(flag)
     this._call((n) => n.setClosable(Boolean(flag)), 'setClosable')
@@ -1544,6 +1738,9 @@ export class BrowserWindow extends EventEmitter {
   isClosable() {
     return this._state.closable
   }
+
+  get closable() { return this.isClosable() }
+  set closable(flag) { this.setClosable(flag) }
 
   setFocusable(flag) {
     this._state.focusable = Boolean(flag)
@@ -1554,9 +1751,14 @@ export class BrowserWindow extends EventEmitter {
     return this._state.focusable
   }
 
+  get focusable() { return this.isFocusable() }
+  set focusable(flag) { this.setFocusable(flag) }
+
   setAlwaysOnTop(flag) {
+    const changed = this._state.alwaysOnTop !== Boolean(flag)
     this._state.alwaysOnTop = Boolean(flag)
     this._call((n) => n.setAlwaysOnTop(Boolean(flag)), 'setAlwaysOnTop')
+    if (changed) this.emit('always-on-top-changed', createEvent(), Boolean(flag))
   }
 
   isAlwaysOnTop() {
@@ -1583,6 +1785,9 @@ export class BrowserWindow extends EventEmitter {
     return Boolean(this._state.visibleOnAllWorkspaces)
   }
 
+  get visibleOnAllWorkspaces() { return this.isVisibleOnAllWorkspaces() }
+  set visibleOnAllWorkspaces(flag) { this.setVisibleOnAllWorkspaces(flag) }
+
   setContentProtection(flag) {
     this._state.contentProtected = Boolean(flag)
     this._call((n) => n.setContentProtected(Boolean(flag)), 'setContentProtection')
@@ -1605,14 +1810,21 @@ export class BrowserWindow extends EventEmitter {
     return this._state.backgroundColor
   }
 
+  /** Windows and macOS, as in Electron (on Linux the opacity stays 1). */
   setOpacity(opacity) {
-    this._state.opacity = opacity
-    warnOnce('setOpacity', 'BrowserWindow.setOpacity() only updates cached state in tauri-electron.')
+    const value = Math.min(Math.max(Number(opacity), 0), 1)
+    if (Number.isNaN(value) || platform === 'linux') return
+    this._state.opacity = value
+    if (!hasNativePlugin()) return warnOnce('setOpacity', 'BrowserWindow.setOpacity() needs tauri-plugin-electron.')
+    this._call(() => native('set_window_opacity', { label: this._label, opacity: value }), 'setOpacity')
   }
 
   getOpacity() {
-    return this._state.opacity
+    return platform === 'linux' ? 1 : this._state.opacity ?? 1
   }
+
+  get opacity() { return this.getOpacity() }
+  set opacity(value) { this.setOpacity(value) }
 
   setHasShadow(flag) {
     this._state.hasShadow = Boolean(flag)
@@ -1622,6 +1834,9 @@ export class BrowserWindow extends EventEmitter {
   hasShadow() {
     return this._state.hasShadow !== false
   }
+
+  get shadow() { return this.hasShadow() }
+  set shadow(flag) { this.setHasShadow(flag) }
 
   setProgressBar(progress) {
     const status = progress < 0 ? ProgressBarStatus.None : progress > 1 ? ProgressBarStatus.Indeterminate : ProgressBarStatus.Normal
@@ -1665,6 +1880,9 @@ export class BrowserWindow extends EventEmitter {
     return this._state.representedFilename
   }
 
+  get representedFilename() { return this.getRepresentedFilename() }
+  set representedFilename(flag) { this.setRepresentedFilename(flag) }
+
   // Platform chrome Tauri does not expose to JavaScript: accepted, no effect.
   /** Restyle the window controls drawn for titleBarOverlay (color, symbolColor, height). */
   setTitleBarOverlay(options = {}) {
@@ -1688,8 +1906,41 @@ export class BrowserWindow extends EventEmitter {
   selectNextTab() {}
   selectPreviousTab() {}
   showAllTabs() {}
-  setVibrancy() {}
-  setBackgroundMaterial() {}
+  /** macOS: an NSVisualEffectView material behind the page (Tauri window effects); `null` removes it. */
+  setVibrancy(type, options = {}) {
+    if (!isMac) return
+    const effects = windowEffects(type, null, this._options.visualEffectState)
+    this._state.vibrancy = type ?? null
+    void options
+    this._call((n) => (effects ? n.setEffects(effects) : n.clearEffects()), 'setVibrancy')
+  }
+
+  /** Windows 11: `'mica'`, `'acrylic'` or `'tabbed'` behind the page; `'none'` / `'auto'` remove it. */
+  setBackgroundMaterial(material) {
+    if (platform !== 'win32') return
+    const effects = windowEffects(null, material)
+    this._state.backgroundMaterial = material
+    this._call((n) => (effects ? n.setEffects(effects) : n.clearEffects()), 'setBackgroundMaterial')
+  }
+
+  blurWebView() {}
+  focusOnWebView() { this.webContents.focus() }
+  isSnapped() { return false }
+  get snapped() { return false }
+  isTabletMode() { return false }
+  hookWindowMessage() {}
+  unhookWindowMessage() {}
+  unhookAllWindowMessages() {}
+  isWindowMessageHooked() { return false }
+  setHiddenInMissionControl(hidden) { this._hiddenInMissionControl = Boolean(hidden) }
+  isHiddenInMissionControl() { return Boolean(this._hiddenInMissionControl) }
+  setAutoHideCursor() {}
+  showDefinitionForSelection() {}
+  get tabbingIdentifier() { return this._options.tabbingIdentifier }
+  get accessibleTitle() { return this._accessibleTitle ?? '' }
+  set accessibleTitle(title) { this._accessibleTitle = String(title) }
+  get excludedFromShownWindowsMenu() { return Boolean(this._excludedFromShownWindowsMenu) }
+  set excludedFromShownWindowsMenu(flag) { this._excludedFromShownWindowsMenu = Boolean(flag) }
   setThumbarButtons() { return false }
   setThumbnailClip() { return false }
   setThumbnailToolTip() { return false }
@@ -1734,6 +1985,9 @@ export class BrowserWindow extends EventEmitter {
   isMenuBarVisible() {
     return this._state.menuBarVisible
   }
+
+  get menuBarVisible() { return this.isMenuBarVisible() }
+  set menuBarVisible(flag) { this.setMenuBarVisibility(flag) }
 
   /** Hides the menu bar; Alt (pressed and released alone) toggles it, as in Electron. */
   setAutoHideMenuBar(hide) {

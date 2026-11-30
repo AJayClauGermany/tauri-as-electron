@@ -29,9 +29,41 @@ export const webFrame = {
   executeJavaScript(code) {
     return Promise.resolve().then(() => (0, eval)(code))
   },
-  getResourceUsage: () => ({}),
+  /** There is a single world: the scripts run in the page, the last one's value is the result. */
+  executeJavaScriptInIsolatedWorld(_worldId, scripts = []) {
+    return Promise.resolve().then(() => {
+      let result
+      for (const script of scripts) result = (0, eval)(script.code)
+      return result
+    })
+  },
+  setIsolatedWorldInfo() {},
+  /** Types `text` at the caret of the focused element. */
+  insertText(text) {
+    document.execCommand('insertText', false, String(text))
+  },
+  getResourceUsage() {
+    const none = () => ({ count: 0, size: 0, liveSize: 0 })
+    return { images: none(), scripts: none(), cssStyleSheets: none(), xslStyleSheets: none(), fonts: none(), other: none() }
+  },
   clearCache() {},
   setSpellCheckProvider() {},
+  // No spell checker is reachable from the page.
+  isWordMisspelled: () => false,
+  getWordSuggestions: () => [],
+  // One frame per page: subframes are not modelled.
+  findFrameByName: () => null,
+  findFrameByRoutingId: (routingId) => (routingId === 0 ? webFrame : null),
+  findFrameByToken: (token) => (token === webFrame.frameToken ? webFrame : null),
+  getFrameForSelector: () => null,
+  get top() {
+    return webFrame
+  },
+  parent: null,
+  opener: null,
+  firstChild: null,
+  nextSibling: null,
+  frameToken: 'main',
   get routingId() {
     return 0
   },

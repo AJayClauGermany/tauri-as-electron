@@ -12,6 +12,7 @@
  * `webContents.ipc`. `ipcRenderer.sendSync` arrives through
  * tauri-plugin-electron's synchronous bridge.
  */
+import { BEFORE_INPUT_CHANNEL } from '../internal/channels.js'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { emitTo } from '@tauri-apps/api/event'
 import { EventEmitter } from '../internal/emitter.js'
@@ -143,6 +144,17 @@ const SYNC_WAIT_MS = 25_000
 function dispatchSync({ from, body }) {
   const { channel, args } = JSON.parse(body)
   const sender = webContentsFromLabel(from) ?? anonymousSender(from)
+  // A key the page is about to see: 'before-input-event', whose
+  // preventDefault() keeps it from the page (the bootstrap waits for the answer).
+  if (channel === BEFORE_INPUT_CHANNEL) {
+    let prevented = false
+    try {
+      prevented = Boolean(sender._onBeforeInput?.(decodeArgs(args)[0]))
+    } catch (error) {
+      report("'before-input-event' listener")(error)
+    }
+    return Promise.resolve({ status: 200, headers: [['content-type', 'application/json']], body: JSON.stringify(encode(prevented)) })
+  }
   return new Promise((resolve) => {
     let settled = false
     const finish = (value) => {

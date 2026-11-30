@@ -321,7 +321,33 @@ export const net = {
     return net.isOnline()
   },
 
-  resolveHost() {
-    return Promise.reject(new NotImplementedError('net.resolveHost', { reason: 'unimplemented', hint: 'DNS lookups need a Rust command.' }))
+  resolveHost,
+
+  /** The webview's WebSocket (a browser client: `headers` and other Node options do not apply). */
+  get WebSocket() {
+    return globalThis.WebSocket
   },
+}
+
+/**
+ * `net.resolveHost(host, [options])` / `session.resolveHost`: the system
+ * resolver's addresses [native]. `queryType` 'A' / 'AAAA' filters them; the
+ * other options (`source`, `cacheUsage`, `secureDnsPolicy`) have no meaning
+ * here.
+ */
+export async function resolveHost(host, options = {}) {
+  const api = 'net.resolveHost'
+  if (!inTauri) throw new NotImplementedError(api, { reason: 'plugin', hint: 'Host lookups need tauri-plugin-electron.' })
+  let addresses
+  try {
+    addresses = await native('resolve_host', { host: String(host) })
+  } catch (error) {
+    if (typeof error !== 'string') throw explainError(api, error)
+    throw new Error('net::ERR_NAME_NOT_RESOLVED', { cause: error })
+  }
+  let endpoints = addresses.map((address) => ({ address, family: address.includes(':') ? 'ipv6' : 'ipv4' }))
+  if (options.queryType === 'A') endpoints = endpoints.filter((e) => e.family === 'ipv4')
+  if (options.queryType === 'AAAA') endpoints = endpoints.filter((e) => e.family === 'ipv6')
+  if (endpoints.length === 0) throw new Error('net::ERR_NAME_NOT_RESOLVED')
+  return { endpoints }
 }

@@ -4,12 +4,15 @@
  * streams. Formats are standard, so data round-trips with real Node and
  * other tools. Errors carry Node's codes (`Z_DATA_ERROR`, `Z_BUF_ERROR`).
  *
- * Not available: Brotli (no browser or fflate implementation) and
- * dictionaries. The callback forms compress on the main thread (deferred to
- * a macrotask), not on a thread pool.
+ * Brotli is done by tauri-plugin-electron (the `brotli` crate) over the
+ * synchronous bridge, so it needs the Tauri runtime and a window with Node
+ * built-ins; its streams compress or decompress when the input has ended.
+ *
+ * Not available: dictionaries and Zstandard. The callback forms compress on
+ * the main thread (deferred to a macrotask), not on a thread pool.
  */
 import * as fflate from 'fflate'
-import { NotImplementedError } from '../internal/runtime.js'
+import { nodeCallSync } from '../internal/node-bridge.js'
 import { Buffer } from './buffer.js'
 import { Transform } from './stream.js'
 
@@ -23,6 +26,18 @@ export const constants = Object.freeze({
   Z_MIN_WINDOWBITS: 8, Z_MAX_WINDOWBITS: 15, Z_DEFAULT_WINDOWBITS: 15, Z_MIN_CHUNK: 64, Z_MAX_CHUNK: Infinity,
   Z_DEFAULT_CHUNK: 16384, Z_MIN_MEMLEVEL: 1, Z_MAX_MEMLEVEL: 9, Z_DEFAULT_MEMLEVEL: 8, Z_MIN_LEVEL: -1,
   Z_MAX_LEVEL: 9, Z_DEFAULT_LEVEL: -1,
+  BROTLI_DECODE: 8, BROTLI_ENCODE: 9,
+  BROTLI_OPERATION_PROCESS: 0, BROTLI_OPERATION_FLUSH: 1, BROTLI_OPERATION_FINISH: 2, BROTLI_OPERATION_EMIT_METADATA: 3,
+  BROTLI_PARAM_MODE: 0, BROTLI_MODE_GENERIC: 0, BROTLI_MODE_TEXT: 1, BROTLI_MODE_FONT: 2, BROTLI_DEFAULT_MODE: 0,
+  BROTLI_PARAM_QUALITY: 1, BROTLI_MIN_QUALITY: 0, BROTLI_MAX_QUALITY: 11, BROTLI_DEFAULT_QUALITY: 11,
+  BROTLI_PARAM_LGWIN: 2, BROTLI_MIN_WINDOW_BITS: 10, BROTLI_MAX_WINDOW_BITS: 24, BROTLI_LARGE_MAX_WINDOW_BITS: 30,
+  BROTLI_DEFAULT_WINDOW: 22, BROTLI_PARAM_LGBLOCK: 3, BROTLI_MIN_INPUT_BLOCK_BITS: 16, BROTLI_MAX_INPUT_BLOCK_BITS: 24,
+  BROTLI_PARAM_DISABLE_LITERAL_CONTEXT_MODELING: 4, BROTLI_PARAM_SIZE_HINT: 5, BROTLI_PARAM_LARGE_WINDOW: 6,
+  BROTLI_PARAM_NPOSTFIX: 7, BROTLI_PARAM_NDIRECT: 8,
+  BROTLI_DECODER_RESULT_ERROR: 0, BROTLI_DECODER_RESULT_SUCCESS: 1, BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT: 2,
+  BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT: 3, BROTLI_DECODER_PARAM_DISABLE_RING_BUFFER_REALLOCATION: 0,
+  BROTLI_DECODER_PARAM_LARGE_WINDOW: 1, BROTLI_DECODER_NO_ERROR: 0, BROTLI_DECODER_SUCCESS: 1,
+  BROTLI_DECODER_NEEDS_MORE_INPUT: 2, BROTLI_DECODER_NEEDS_MORE_OUTPUT: 3,
 })
 
 const looksLikeGzip = (bytes) => bytes?.[0] === 0x1f && bytes?.[1] === 0x8b && bytes?.[2] === 8
@@ -219,25 +234,127 @@ export function crc32(data, value = 0) {
   return (crc ^ 0xffffffff) >>> 0
 }
 
-function brotli(name) {
-  return () => {
-    throw new NotImplementedError(`zlib.${name}`, { reason: 'unsupported', hint: 'Brotli has no implementation in the webview or in fflate: use gzip or deflate.' })
+/** `{ params: { [BROTLI_PARAM_QUALITY]: 5, … } }` → what the native encoder takes. */
+function brotliParams(options = {}) {
+  const params = options.params ?? {}
+  const args = {}
+  const take = (key, name) => {
+    if (params[key] !== undefined) args[name] = Number(params[key])
+  }
+  take(constants.BROTLI_PARAM_QUALITY, 'quality')
+  take(constants.BROTLI_PARAM_LGWIN, 'lgwin')
+  take(constants.BROTLI_PARAM_MODE, 'mode')
+  take(constants.BROTLI_PARAM_SIZE_HINT, 'sizeHint')
+  return args
+}
+
+function brotliError(compress) {
+  return (body) => Object.assign(new Error(compress ? 'Compression failed' : 'Decompression failed'), { code: 'ERR_BROTLI_FAILED', errno: -1, detail: body?.message })
+}
+
+function brotliSync(op, data, options) {
+  const api = `zlib.${op}Sync`
+  const compress = op === 'brotliCompress'
+  const bytes = nodeCallSync({
+    api,
+    module: 'zlib',
+    feature: 'node-fs',
+    op,
+    args: compress ? brotliParams(options) : {},
+    body: input(data),
+    toError: brotliError(compress),
+  })
+  return toBuffer(bytes)
+}
+
+export const brotliCompressSync = (data, options) => brotliSync('brotliCompress', data, options)
+export const brotliDecompressSync = (data, options) => brotliSync('brotliDecompress', data, options)
+
+function brotliCallback(run) {
+  return (data, options, callback) => {
+    if (typeof options === 'function') [callback, options] = [options, {}]
+    if (typeof callback !== 'function') {
+      const error = new TypeError('The "callback" argument must be of type function')
+      error.code = 'ERR_INVALID_ARG_TYPE'
+      throw error
+    }
+    setTimeout(() => {
+      let result
+      try {
+        result = run(data, options)
+      } catch (error) {
+        return callback(error)
+      }
+      callback(null, result)
+    }, 0)
   }
 }
 
-export const brotliCompress = brotli('brotliCompress')
-export const brotliCompressSync = brotli('brotliCompressSync')
-export const brotliDecompress = brotli('brotliDecompress')
-export const brotliDecompressSync = brotli('brotliDecompressSync')
-export const createBrotliCompress = brotli('createBrotliCompress')
-export const createBrotliDecompress = brotli('createBrotliDecompress')
+export const brotliCompress = brotliCallback(brotliCompressSync)
+export const brotliDecompress = brotliCallback(brotliDecompressSync)
+
+/**
+ * `createBrotliCompress()` / `createBrotliDecompress()`: the native codec
+ * works on whole buffers, so the stream collects its input and produces its
+ * output when the input ends (`flush()` does not force output earlier).
+ */
+function brotliStream(name, run) {
+  const Stream = class extends Transform {
+    constructor(options = {}) {
+      super(options)
+      this.bytesWritten = 0
+      this._options = options
+      this._chunks = []
+    }
+
+    _transform(chunk, encoding, callback) {
+      const bytes = input(typeof chunk === 'string' ? Buffer.from(chunk, encoding) : chunk)
+      this.bytesWritten += bytes.length
+      this._chunks.push(bytes)
+      callback()
+    }
+
+    _flush(callback) {
+      try {
+        this.push(run(Buffer.concat(this._chunks), this._options))
+      } catch (error) {
+        return callback(error)
+      }
+      this._chunks = []
+      callback()
+    }
+
+    flush(kind, callback) {
+      if (typeof kind === 'function') callback = kind
+      if (callback) queueMicrotask(callback)
+    }
+
+    close(callback) {
+      if (callback) this.once('close', callback)
+      this.destroy()
+    }
+  }
+  Object.defineProperty(Stream, 'name', { value: name })
+  return Stream
+}
+
+export const BrotliCompress = brotliStream('BrotliCompress', brotliCompressSync)
+export const BrotliDecompress = brotliStream('BrotliDecompress', brotliDecompressSync)
+export const createBrotliCompress = (options) => new BrotliCompress(options)
+export const createBrotliDecompress = (options) => new BrotliDecompress(options)
+
+/** Node's `zlib.codes`: names ⇄ numbers of the zlib return codes. */
+export const codes = Object.freeze({
+  Z_OK: 0, Z_STREAM_END: 1, Z_NEED_DICT: 2, Z_ERRNO: -1, Z_STREAM_ERROR: -2, Z_DATA_ERROR: -3, Z_MEM_ERROR: -4, Z_BUF_ERROR: -5, Z_VERSION_ERROR: -6,
+  0: 'Z_OK', 1: 'Z_STREAM_END', 2: 'Z_NEED_DICT', '-1': 'Z_ERRNO', '-2': 'Z_STREAM_ERROR', '-3': 'Z_DATA_ERROR', '-4': 'Z_MEM_ERROR', '-5': 'Z_BUF_ERROR', '-6': 'Z_VERSION_ERROR',
+})
 
 const zlib = {
   constants, gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync,
   gzip, gunzip, deflate, inflate, deflateRaw, inflateRaw, unzip, Gzip, Gunzip, Deflate, Inflate, DeflateRaw,
   InflateRaw, Unzip, createGzip, createGunzip, createDeflate, createInflate, createDeflateRaw, createInflateRaw,
   createUnzip, crc32, brotliCompress, brotliCompressSync, brotliDecompress, brotliDecompressSync,
-  createBrotliCompress, createBrotliDecompress,
+  BrotliCompress, BrotliDecompress, createBrotliCompress, createBrotliDecompress, codes,
 }
 
 export default zlib

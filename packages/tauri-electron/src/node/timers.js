@@ -162,6 +162,30 @@ export function clearImmediate(immediate) {
   if (immediate instanceof Immediate) immediate._cleared = true
 }
 
+// Node's first timer API (deprecated since Node 10, gone in Node 24): an
+// object with `_idleTimeout` and `_onTimeout()` used as its own timer.
+const enrolled = new WeakMap()
+
+export function unenroll(item) {
+  if (enrolled.has(item)) native.clearTimeout(enrolled.get(item))
+  enrolled.delete(item)
+  item._idleTimeout = -1
+}
+
+export function enroll(item, msecs) {
+  unenroll(item)
+  item._idleTimeout = Math.max(1, Number(msecs) || 1)
+}
+
+/** Start (or restart) the timer of an enrolled item. */
+export function active(item) {
+  if (!(item._idleTimeout >= 0)) return
+  if (enrolled.has(item)) native.clearTimeout(enrolled.get(item))
+  enrolled.set(item, native.setTimeout(() => {
+    enrolled.delete(item)
+    item._onTimeout?.()
+  }, item._idleTimeout))
+}
 
 /** Make the main page's globals behave like Node's (Timeout objects, setImmediate). */
 export function installTimerGlobals(target = globalThis) {
@@ -173,6 +197,7 @@ export const promises = timersPromises
 
 const timers = {
   setTimeout, setInterval, clearTimeout, clearInterval, setImmediate, clearImmediate, Timeout, Immediate, promises,
+  active, enroll, unenroll,
 }
 
 export default timers

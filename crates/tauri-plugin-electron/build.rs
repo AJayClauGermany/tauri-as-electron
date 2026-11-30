@@ -68,6 +68,9 @@ const COMMANDS: &[&str] = &[
     "web_request_respond",
     "tls_auth_respond",
     "set_trusted_renderer",
+    "set_window_opacity",
+    "file_icon",
+    "resolve_host",
 ];
 
 fn main() {

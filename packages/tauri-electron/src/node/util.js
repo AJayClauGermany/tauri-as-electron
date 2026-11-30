@@ -1,7 +1,12 @@
 /**
  * Node's `util`: `format`, `inspect`, `promisify`, `callbackify`,
  * `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `types`, the
- * text codecs and the legacy `is*` helpers. Pure JavaScript.
+ * text codecs, `parseArgs`, `parseEnv`, `MIMEType`, the system error table
+ * (libuv's, with Linux numbers) and the legacy `is*` helpers. Pure JavaScript.
+ *
+ * `getCallSites` reads `Error().stack` (V8's and WebKit's formats): there
+ * are no script ids, and a frame the engine does not name or place is ''
+ * or 0. Not here: `diff`, `setTraceSigInt`.
  *
  * `inspect` follows Node's output closely (quoting, `Map(1) { 'a' => 1 }`,
  * class names, `[Circular *1]`, depth, `inspect.custom`), but does not
@@ -120,7 +125,15 @@ function ownKeys(ctx, value, skip) {
   const keys = ctx.showHidden ? Object.getOwnPropertyNames(value) : Object.keys(value)
   const symbols = Object.getOwnPropertySymbols(value).filter((s) => ctx.showHidden || Object.prototype.propertyIsEnumerable.call(value, s))
   const all = [...keys.filter((k) => !skip(k)), ...symbols]
-  if (ctx.sorted) all.sort(typeof ctx.sorted === 'function' ? ctx.sorted : undefined)
+  if (typeof ctx.sorted === 'function') {
+    // The comparator gets property names; symbols (which do not compare as strings) stay last.
+    return [...all.filter((k) => typeof k !== 'symbol').sort(ctx.sorted), ...symbols]
+  }
+  if (ctx.sorted) {
+    // As printed, like Node: `[Symbol(a)]` and quoted names sort before plain ones.
+    const label = (key) => (typeof key === 'symbol' ? `[${key.toString()}]` : IDENTIFIER.test(key) ? key : quote(key))
+    all.sort((a, b) => (label(a) < label(b) ? -1 : label(a) > label(b) ? 1 : 0))
+  }
   return all
 }
 
@@ -694,19 +707,563 @@ export function aborted(signal) {
   })
 }
 
-const ERRNO = {
-  1: 'EPERM', 2: 'ENOENT', 3: 'ESRCH', 4: 'EINTR', 5: 'EIO', 9: 'EBADF', 11: 'EAGAIN', 12: 'ENOMEM', 13: 'EACCES',
-  16: 'EBUSY', 17: 'EEXIST', 18: 'EXDEV', 20: 'ENOTDIR', 21: 'EISDIR', 22: 'EINVAL', 24: 'EMFILE', 28: 'ENOSPC',
-  30: 'EROFS', 32: 'EPIPE', 39: 'ENOTEMPTY', 40: 'ELOOP', 110: 'ETIMEDOUT', 111: 'ECONNREFUSED', 104: 'ECONNRESET',
-  4058: 'ENOENT', 4092: 'EACCES', 4075: 'EEXIST', 4048: 'EPERM', 4071: 'EINVAL', 4068: 'EISDIR', 4052: 'ENOTDIR', 4051: 'ENOTEMPTY',
+// libuv's errors as `number:name:message` (Linux numbers; UV_* ones for what Linux has no errno for).
+const SYSTEM_ERRORS =
+  '7:E2BIG:argument list too long|13:EACCES:permission denied|98:EADDRINUSE:address already in use|99:EADDRNOTAVAIL:address not available|' +
+  '97:EAFNOSUPPORT:address family not supported|11:EAGAIN:resource temporarily unavailable|3000:EAI_ADDRFAMILY:address family not supported|' +
+  '3001:EAI_AGAIN:temporary failure|3002:EAI_BADFLAGS:bad ai_flags value|3013:EAI_BADHINTS:invalid value for hints|3003:EAI_CANCELED:request canceled|' +
+  '3004:EAI_FAIL:permanent failure|3005:EAI_FAMILY:ai_family not supported|3006:EAI_MEMORY:out of memory|3007:EAI_NODATA:no address|' +
+  '3008:EAI_NONAME:unknown node or service|3009:EAI_OVERFLOW:argument buffer overflow|3014:EAI_PROTOCOL:resolved protocol is unknown|' +
+  '3010:EAI_SERVICE:service not available for socket type|3011:EAI_SOCKTYPE:socket type not supported|114:EALREADY:connection already in progress|' +
+  '9:EBADF:bad file descriptor|16:EBUSY:resource busy or locked|125:ECANCELED:operation canceled|4080:ECHARSET:invalid Unicode character|' +
+  '103:ECONNABORTED:software caused connection abort|111:ECONNREFUSED:connection refused|104:ECONNRESET:connection reset by peer|' +
+  '89:EDESTADDRREQ:destination address required|17:EEXIST:file already exists|14:EFAULT:bad address in system call argument|27:EFBIG:file too large|' +
+  '113:EHOSTUNREACH:host is unreachable|4:EINTR:interrupted system call|22:EINVAL:invalid argument|5:EIO:i/o error|106:EISCONN:socket is already connected|' +
+  '21:EISDIR:illegal operation on a directory|40:ELOOP:too many symbolic links encountered|24:EMFILE:too many open files|90:EMSGSIZE:message too long|' +
+  '36:ENAMETOOLONG:name too long|100:ENETDOWN:network is down|101:ENETUNREACH:network is unreachable|23:ENFILE:file table overflow|' +
+  '105:ENOBUFS:no buffer space available|19:ENODEV:no such device|2:ENOENT:no such file or directory|12:ENOMEM:not enough memory|' +
+  '64:ENONET:machine is not on the network|92:ENOPROTOOPT:protocol not available|28:ENOSPC:no space left on device|38:ENOSYS:function not implemented|' +
+  '107:ENOTCONN:socket is not connected|20:ENOTDIR:not a directory|39:ENOTEMPTY:directory not empty|88:ENOTSOCK:socket operation on non-socket|' +
+  '95:ENOTSUP:operation not supported on socket|75:EOVERFLOW:value too large for defined data type|1:EPERM:operation not permitted|32:EPIPE:broken pipe|' +
+  '71:EPROTO:protocol error|93:EPROTONOSUPPORT:protocol not supported|91:EPROTOTYPE:protocol wrong type for socket|34:ERANGE:result too large|' +
+  '30:EROFS:read-only file system|108:ESHUTDOWN:cannot send after transport endpoint shutdown|29:ESPIPE:invalid seek|3:ESRCH:no such process|' +
+  '110:ETIMEDOUT:connection timed out|26:ETXTBSY:text file is busy|18:EXDEV:cross-device link not permitted|4094:UNKNOWN:unknown error|4095:EOF:end of file|' +
+  '6:ENXIO:no such device or address|31:EMLINK:too many links|112:EHOSTDOWN:host is down|121:EREMOTEIO:remote I/O error|' +
+  '25:ENOTTY:inappropriate ioctl for device|4028:EFTYPE:inappropriate file type or format|84:EILSEQ:illegal byte sequence|' +
+  '94:ESOCKTNOSUPPORT:socket type not supported|61:ENODATA:no data available|49:EUNATCH:protocol driver not attached|8:ENOEXEC:exec format error'
+
+/** libuv's numbers on Windows for the errors its file system calls report there. */
+const WINDOWS_ERRNO = { 4058: 'ENOENT', 4092: 'EACCES', 4075: 'EEXIST', 4048: 'EPERM', 4071: 'EINVAL', 4068: 'EISDIR', 4052: 'ENOTDIR', 4051: 'ENOTEMPTY' }
+
+let systemErrors
+function systemErrorTable() {
+  systemErrors ??= new Map(
+    SYSTEM_ERRORS.split('|').map((entry) => {
+      const [number, name, message] = entry.split(':')
+      return [-Number(number), [name, message]]
+    }),
+  )
+  return systemErrors
 }
 
-/** Node's `util.getSystemErrorName(errno)` for the common codes (Linux numbering, and libuv's Windows ones). */
-export function getSystemErrorName(errno) {
-  if (typeof errno !== 'number' || errno >= 0 || !Number.isInteger(errno)) {
-    throw new RangeError(`The value of "err" is out of range. It must be a negative integer. Received ${errno}`)
+function checkErrno(errno) {
+  if (typeof errno !== 'number') {
+    throw argsError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "err" argument must be of type number. Received ${received(errno)}`)
   }
-  return ERRNO[-errno] ?? `Unknown system error ${errno}`
+  if (errno >= 0 || !Number.isInteger(errno)) {
+    throw argsError(RangeError, 'ERR_OUT_OF_RANGE', `The value of "err" is out of range. It must be a negative integer. Received ${errno}`)
+  }
+}
+
+/** Node's `util.getSystemErrorMap()`: errno → [name, message] (Linux numbering). */
+export function getSystemErrorMap() {
+  return new Map(systemErrorTable())
+}
+
+/** Node's `util.getSystemErrorName(errno)` (Linux numbering, and libuv's Windows numbers of the common file errors). */
+export function getSystemErrorName(errno) {
+  checkErrno(errno)
+  return systemErrorTable().get(errno)?.[0] ?? WINDOWS_ERRNO[-errno] ?? `Unknown system error ${errno}`
+}
+
+/** Node's `util.getSystemErrorMessage(errno)`. */
+export function getSystemErrorMessage(errno) {
+  checkErrno(errno)
+  const name = WINDOWS_ERRNO[-errno]
+  const known = systemErrorTable().get(errno) ?? (name && [...systemErrorTable().values()].find((entry) => entry[0] === name))
+  return known?.[1] ?? `Unknown system error ${errno}`
+}
+
+// --- parseArgs ------------------------------------------------------------------------------------
+
+function argsError(Ctor, code, message) {
+  const error = new Ctor(message)
+  error.code = code
+  return error
+}
+
+function received(value) {
+  if (value === null || value === undefined) return String(value)
+  if (typeof value === 'function') return `function ${value.name}`
+  if (typeof value === 'object') return value.constructor?.name ? `an instance of ${value.constructor.name}` : inspect(value, { depth: -1 })
+  const shown = typeof value === 'string' ? quote(value.length > 28 ? `${value.slice(0, 25)}...` : value) : inspect(value)
+  return `type ${typeof value} (${shown})`
+}
+
+function expectType(value, name, type, ok = typeof value === type) {
+  if (!ok) throw argsError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" ${name.includes('.') ? 'property' : 'argument'} must be ${type === 'Array' ? 'an instance of Array' : `of type ${type}`}. Received ${received(value)}`)
+}
+
+const own = (object, key) => (Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined)
+const optionType = (options, name) => (Object.prototype.hasOwnProperty.call(options, name) ? own(options[name], 'type') : undefined)
+
+function longNameOf(short, options) {
+  return Object.entries(options).find(([, config]) => own(config, 'short') === short)?.[0] ?? short
+}
+
+/** The arguments as Node's tokens: options (with their values), positionals and the `--` terminator. */
+function argsToTokens(args, options) {
+  const tokens = []
+  let index = -1
+  let groupCount = 0
+  const remaining = [...args]
+  while (remaining.length > 0) {
+    const arg = remaining.shift()
+    const next = remaining[0]
+    if (groupCount > 0) groupCount--
+    else index++
+    if (arg === '--') {
+      tokens.push({ kind: 'option-terminator', index })
+      for (const value of remaining) tokens.push({ kind: 'positional', index: ++index, value })
+      break
+    }
+    const short = arg.length >= 2 && arg[0] === '-' && arg[1] !== '-'
+    if (short && arg.length === 2) {
+      // -f, or -f value
+      const name = longNameOf(arg[1], options)
+      let value
+      let inlineValue
+      if (optionType(options, name) === 'string' && next !== undefined && next !== null) {
+        value = remaining.shift()
+        inlineValue = false
+      }
+      tokens.push({ kind: 'option', name, rawName: arg, index, value, inlineValue })
+      if (value !== undefined) index++
+      continue
+    }
+    if (short && optionType(options, longNameOf(arg[1], options)) !== 'string') {
+      // -abc is -a -b -c; a string option in it takes the rest (-abfFILE: -a -b -fFILE).
+      const expanded = []
+      for (let i = 1; i < arg.length; i++) {
+        if (optionType(options, longNameOf(arg[i], options)) !== 'string' || i === arg.length - 1) {
+          expanded.push(`-${arg[i]}`)
+        } else {
+          expanded.push(`-${arg.slice(i)}`)
+          break
+        }
+      }
+      remaining.unshift(...expanded)
+      groupCount = expanded.length
+      continue
+    }
+    if (short) {
+      // -fFILE
+      tokens.push({ kind: 'option', name: longNameOf(arg[1], options), rawName: `-${arg[1]}`, index, value: arg.slice(2), inlineValue: true })
+      continue
+    }
+    if (arg.length > 2 && arg.startsWith('--')) {
+      const equal = arg.indexOf('=', 3)
+      if (equal === -1) {
+        // --foo, or --foo value
+        const name = arg.slice(2)
+        let value
+        let inlineValue
+        if (optionType(options, name) === 'string' && next !== undefined && next !== null) {
+          value = remaining.shift()
+          inlineValue = false
+        }
+        tokens.push({ kind: 'option', name, rawName: arg, index, value, inlineValue })
+        if (value !== undefined) index++
+      } else {
+        // --foo=bar
+        const name = arg.slice(2, equal)
+        tokens.push({ kind: 'option', name, rawName: `--${name}`, index, value: arg.slice(equal + 1), inlineValue: true })
+      }
+      continue
+    }
+    tokens.push({ kind: 'positional', index, value: arg })
+  }
+  return tokens
+}
+
+function unknownOption(token, allowPositionals) {
+  const tip = allowPositionals ? `. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- ${JSON.stringify(token.rawName)}` : ''
+  return argsError(TypeError, 'ERR_PARSE_ARGS_UNKNOWN_OPTION', `Unknown option '${token.rawName}'${tip}`)
+}
+
+/** Strict mode: the option must be configured and used as its type says. */
+function checkOption(token, { options, allowPositionals, allowNegative }) {
+  let name = token.name
+  if (!Object.prototype.hasOwnProperty.call(options, name)) {
+    if (!allowNegative || !name.startsWith('no-')) throw unknownOption(token, allowPositionals)
+    name = name.slice(3)
+    if (optionType(options, name) !== 'boolean') throw unknownOption(token, allowPositionals)
+  }
+  const short = own(options[name], 'short')
+  const shown = `${short ? `-${short}, ` : ''}--${name}`
+  const type = optionType(options, name)
+  if (type === 'string' && typeof token.value !== 'string') {
+    throw argsError(TypeError, 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE', `Option '${shown} <value>' argument missing`)
+  }
+  if (type === 'boolean' && token.value !== undefined && token.value !== null) {
+    throw argsError(TypeError, 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE', `Option '${shown}' does not take an argument`)
+  }
+  if (!token.inlineValue && typeof token.value === 'string' && token.value.length > 1 && token.value[0] === '-') {
+    const example = token.rawName.startsWith('--') ? `'${token.rawName}=-XYZ'` : `'--${token.name}=-XYZ' or '${token.rawName}-XYZ'`
+    throw argsError(
+      TypeError,
+      'ERR_PARSE_ARGS_INVALID_OPTION_VALUE',
+      `Option '${token.rawName}' argument is ambiguous.\nDid you forget to specify the option argument for '${token.rawName}'?\nTo specify an option argument starting with a dash use ${example}.`,
+    )
+  }
+}
+
+/** Node's `util.parseArgs([config])`: `args`, `options`, `strict`, `allowPositionals`, `allowNegative`, `tokens`. */
+export function parseArgs(config = {}) {
+  const process = globalThis.process
+  const evaluated = ['-e', '--eval', '-p', '--print'].some((flag) => process?.execArgv?.includes(flag))
+  const args = own(config, 'args') ?? (process?.argv ?? []).slice(evaluated ? 1 : 2)
+  const strict = own(config, 'strict') ?? true
+  const allowPositionals = own(config, 'allowPositionals') ?? !strict
+  const returnTokens = own(config, 'tokens') ?? false
+  const allowNegative = own(config, 'allowNegative') ?? false
+  const options = own(config, 'options') ?? { __proto__: null }
+  expectType(args, 'args', 'Array', Array.isArray(args))
+  expectType(strict, 'strict', 'boolean')
+  expectType(allowPositionals, 'allowPositionals', 'boolean')
+  expectType(returnTokens, 'tokens', 'boolean')
+  expectType(allowNegative, 'allowNegative', 'boolean')
+  expectType(options, 'options', 'object', options !== null && typeof options === 'object' && !Array.isArray(options))
+  for (const [name, option] of Object.entries(options)) {
+    expectType(option, `options.${name}`, 'object', option !== null && typeof option === 'object' && !Array.isArray(option))
+    const type = own(option, 'type')
+    if (type !== 'string' && type !== 'boolean') {
+      throw argsError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "options.${name}.type" property must be ('string|boolean'). Received ${received(type)}`)
+    }
+    if (Object.prototype.hasOwnProperty.call(option, 'short')) {
+      expectType(option.short, `options.${name}.short`, 'string')
+      if (option.short.length !== 1) {
+        throw argsError(TypeError, 'ERR_INVALID_ARG_VALUE', `The property 'options.${name}.short' must be a single character. Received ${quote(option.short)}`)
+      }
+    }
+    const multiple = own(option, 'multiple')
+    if (Object.prototype.hasOwnProperty.call(option, 'multiple')) expectType(multiple, `options.${name}.multiple`, 'boolean')
+    const fallback = own(option, 'default')
+    if (fallback !== undefined) {
+      if (multiple) {
+        expectType(fallback, `options.${name}.default`, 'Array', Array.isArray(fallback))
+        fallback.forEach((item, i) => expectType(item, `options.${name}.default[${i}]`, type))
+      } else {
+        expectType(fallback, `options.${name}.default`, type)
+      }
+    }
+  }
+
+  const tokens = argsToTokens(args, options)
+  const result = { values: { __proto__: null }, positionals: [] }
+  if (returnTokens) result.tokens = tokens
+  for (const token of tokens) {
+    if (token.kind === 'option') {
+      if (strict) checkOption(token, { options, allowPositionals, allowNegative })
+      let name = token.name
+      if (name === '__proto__') continue
+      let value = token.value ?? true
+      if (allowNegative && name.startsWith('no-') && token.value === undefined) {
+        // --no-color: `color` is false.
+        name = name.slice(3)
+        value = false
+      }
+      if (Object.prototype.hasOwnProperty.call(options, name) && own(options[name], 'multiple')) {
+        if (result.values[name]) result.values[name].push(value)
+        else result.values[name] = [value]
+      } else {
+        result.values[name] = value
+      }
+    } else if (token.kind === 'positional') {
+      if (!allowPositionals) {
+        throw argsError(TypeError, 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL', `Unexpected argument '${token.value}'. This command does not take positional arguments`)
+      }
+      result.positionals.push(token.value)
+    }
+  }
+  for (const [name, option] of Object.entries(options)) {
+    const fallback = own(option, 'default')
+    if (fallback !== undefined && result.values[name] === undefined && name !== '__proto__') result.values[name] = fallback
+  }
+  return result
+}
+
+// --- parseEnv -------------------------------------------------------------------------------------
+
+/** Node's `util.parseEnv(content)`: the `KEY=value` lines of a .env file, as Node's own parser reads them. */
+export function parseEnv(content) {
+  expectType(content, 'content', 'string')
+  const out = {}
+  let rest = content.replace(/\r/g, '').trim()
+  const dropLine = (from = 0) => {
+    const newline = rest.indexOf('\n', from)
+    rest = newline === -1 ? '' : rest.slice(newline)
+  }
+  while (rest) {
+    rest = rest.replace(/^[ \t]+/, '')
+    if (rest[0] === '\n' || rest[0] === '#') {
+      dropLine()
+      rest = rest.slice(1)
+      continue
+    }
+    const equal = rest.indexOf('=')
+    const newline = rest.indexOf('\n')
+    if (equal === -1) break
+    if (newline !== -1 && newline < equal) {
+      // A line without `=`: not an assignment.
+      rest = rest.slice(newline + 1)
+      continue
+    }
+    let key = rest.slice(0, equal).trim()
+    rest = rest.slice(equal + 1)
+    if (!key) {
+      dropLine()
+      continue
+    }
+    if (key.startsWith('export ')) key = key.slice(7).trim()
+    rest = rest.replace(/^[ \t]+/, '')
+    const quoted = rest[0] === '"' || rest[0] === "'" || rest[0] === '`' ? rest[0] : ''
+    const closing = quoted ? rest.indexOf(quoted, 1) : -1
+    if (closing !== -1) {
+      // Quoted, possibly over several lines; \n is a line break inside double quotes.
+      const value = rest.slice(1, closing)
+      out[key] = quoted === '"' ? value.replace(/\\n/g, '\n') : value
+      dropLine(closing + 1)
+      continue
+    }
+    const end = rest.indexOf('\n')
+    let value = end === -1 ? rest : rest.slice(0, end)
+    rest = end === -1 ? '' : rest.slice(end)
+    if (!quoted) {
+      const hash = value.indexOf('#')
+      if (hash !== -1) value = value.slice(0, hash)
+    }
+    out[key] = value.trim()
+  }
+  return out
+}
+
+// --- MIMEType -------------------------------------------------------------------------------------
+
+const NOT_HTTP_TOKEN = /[^!#$%&'*+\-.^_`|~A-Za-z0-9]/
+const NOT_HTTP_QUOTED_STRING = /[^\t\u0020-~\u0080-\u00FF]/
+const asciiLower = (text) => text.replace(/[A-Z]/g, (c) => c.toLowerCase())
+const trimEndHttp = (text) => text.replace(/[\r\n\t ]*$/, '')
+
+function mimeSyntax(production, text, index) {
+  return argsError(TypeError, 'ERR_INVALID_MIME_SYNTAX', `The MIME syntax for a ${production} in "${text}" is invalid${index !== -1 ? ` at ${index}` : ''}`)
+}
+
+const kParams = Symbol('params')
+
+/** Node's `util.MIMEParams`: the parameters of a MIMEType, in order. */
+export class MIMEParams {
+  constructor() {
+    this[kParams] = new Map()
+  }
+
+  delete(name) {
+    this[kParams].delete(name)
+  }
+
+  get(name) {
+    return this[kParams].has(name) ? this[kParams].get(name) : null
+  }
+
+  has(name) {
+    return this[kParams].has(name)
+  }
+
+  set(name, value) {
+    name = `${name}`
+    value = `${value}`
+    const badName = name.search(NOT_HTTP_TOKEN)
+    if (name.length === 0 || badName !== -1) throw mimeSyntax('parameter name', name, badName)
+    const badValue = value.search(NOT_HTTP_QUOTED_STRING)
+    if (badValue !== -1) throw mimeSyntax('parameter value', value, badValue)
+    this[kParams].set(name, value)
+  }
+
+  *entries() {
+    yield* this[kParams].entries()
+  }
+
+  *keys() {
+    yield* this[kParams].keys()
+  }
+
+  *values() {
+    yield* this[kParams].values()
+  }
+
+  [Symbol.iterator]() {
+    return this.entries()
+  }
+
+  toString() {
+    const parts = []
+    for (const [name, value] of this[kParams]) {
+      const quoted = value.length === 0 || NOT_HTTP_TOKEN.test(value)
+      parts.push(`${name}=${quoted ? `"${value.replace(/["\\]/g, '\\$&')}"` : value}`)
+    }
+    return parts.join(';')
+  }
+
+  toJSON() {
+    return this.toString()
+  }
+}
+
+/** The parameters after `type/subtype;`, read as WHATWG's MIME type parser does: invalid ones are skipped. */
+function parseMimeParams(text, params) {
+  const end = trimEndHttp(text).length
+  let position = 0
+  while (position < end) {
+    position += text.slice(position).search(/[^\r\n\t ]|$/)
+    const afterName = text.slice(position).search(/[;=]|$/) + position
+    const name = asciiLower(text.slice(position, afterName))
+    position = afterName
+    if (position < end) {
+      const terminator = text[position]
+      position++
+      if (terminator === ';') continue
+    }
+    if (position >= end) break
+    let value
+    if (text[position] === '"') {
+      position++
+      // $1: ended on a lone backslash; $2: ended on the closing quote.
+      const inside = /^(?:([\\]$)|[\\][\s\S]|[^"])*(?:(")|$)/u.exec(text.slice(position))
+      position += inside[0].length
+      value = (inside[1] || inside[2] ? inside[0].slice(0, -1) : inside[0]).replace(/\\([\s\S])/g, '$1')
+      if (inside[1]) value += '\\'
+    } else {
+      const valueEnd = text.indexOf(';', position)
+      const raw = valueEnd === -1 ? text.slice(position) : text.slice(position, valueEnd)
+      position += raw.length
+      value = trimEndHttp(raw)
+      if (value === '') continue
+    }
+    if (name !== '' && !NOT_HTTP_TOKEN.test(name) && !NOT_HTTP_QUOTED_STRING.test(value) && !params.has(name)) params.set(name, value)
+    position++
+  }
+}
+
+const kMime = Symbol('mime')
+
+/** Node's `util.MIMEType`: `type`, `subtype`, `essence`, `params`, `toString()`. */
+export class MIMEType {
+  constructor(input) {
+    const text = `${input}`
+    let position = text.search(/[^\r\n\t ]|$/)
+    const typeEnd = text.indexOf('/', position)
+    const type = typeEnd === -1 ? text.slice(position) : text.slice(position, typeEnd)
+    const badType = type.search(NOT_HTTP_TOKEN)
+    if (type === '' || badType !== -1 || typeEnd === -1) throw mimeSyntax('type', text, badType)
+    position = typeEnd + 1
+    const subtypeEnd = text.indexOf(';', position)
+    const rawSubtype = subtypeEnd === -1 ? text.slice(position) : text.slice(position, subtypeEnd)
+    position += rawSubtype.length + (subtypeEnd === -1 ? 0 : 1)
+    const subtype = trimEndHttp(rawSubtype)
+    const badSubtype = subtype.search(NOT_HTTP_TOKEN)
+    if (subtype === '' || badSubtype !== -1) throw mimeSyntax('subtype', text, badSubtype)
+    const params = new MIMEParams()
+    parseMimeParams(text.slice(position), params[kParams])
+    this[kMime] = { type: asciiLower(type), subtype: asciiLower(subtype), params }
+  }
+
+  get type() {
+    return this[kMime].type
+  }
+
+  set type(value) {
+    value = `${value}`
+    const bad = value.search(NOT_HTTP_TOKEN)
+    if (value.length === 0 || bad !== -1) throw mimeSyntax('type', value, bad)
+    this[kMime].type = asciiLower(value)
+  }
+
+  get subtype() {
+    return this[kMime].subtype
+  }
+
+  set subtype(value) {
+    value = `${value}`
+    const bad = value.search(NOT_HTTP_TOKEN)
+    if (value.length === 0 || bad !== -1) throw mimeSyntax('subtype', value, bad)
+    this[kMime].subtype = asciiLower(value)
+  }
+
+  get essence() {
+    return `${this[kMime].type}/${this[kMime].subtype}`
+  }
+
+  get params() {
+    return this[kMime].params
+  }
+
+  toString() {
+    const params = `${this[kMime].params}`
+    return params ? `${this.essence};${params}` : this.essence
+  }
+
+  toJSON() {
+    return this.toString()
+  }
+}
+
+// --- call sites, abort signals --------------------------------------------------------------------
+
+/** One line of `Error().stack` as a call site: V8's `at fn (file:1:2)` or WebKit's `fn@file:1:2`. */
+function parseFrame(line) {
+  if (/^\s*at async /.test(line)) return null // where an await continues, not a call
+  const v8 = /^\s*at (?:(.*?) \()?(.*?)(?::(\d+))?(?::(\d+))?\)?$/.exec(line)
+  const webkit = v8 ? null : /^(.*?)@(.*?)(?::(\d+))?(?::(\d+))?$/.exec(line)
+  const match = v8 ?? webkit
+  if (!match) return null
+  const columnNumber = Number(match[4] ?? 0)
+  // V8 prints `new Foo`, `Foo.method [as alias]`, `Object.<anonymous>`; WebKit `global code`.
+  const shown = (match[1] ?? '').replace(/^new /, '').replace(/ \[as .*\]$/, '')
+  return {
+    __proto__: null,
+    functionName: /(?:<anonymous>| code)$/.test(shown) ? '' : v8 ? shown.slice(shown.lastIndexOf('.') + 1) : shown,
+    scriptId: '0',
+    scriptName: match[2] === 'native' || match[2] === '<anonymous>' ? '' : match[2],
+    lineNumber: Number(match[3] ?? 0),
+    columnNumber,
+    column: columnNumber,
+  }
+}
+
+/**
+ * Node's `util.getCallSites([frameCount][, options])`, from `Error().stack`:
+ * the caller first. `scriptId` is always '0' (a webview does not number
+ * its scripts) and `options.sourceMap` is ignored.
+ */
+export function getCallSites(frameCount = 10, options) {
+  if (options === undefined && typeof frameCount === 'object' && frameCount !== null) [frameCount, options] = [10, frameCount]
+  expectType(frameCount, 'frameCount', 'number')
+  if (!(frameCount >= 1 && frameCount <= 200)) {
+    throw argsError(RangeError, 'ERR_OUT_OF_RANGE', `The value of "frameCount" is out of range. It must be >= 1 && <= 200. Received ${frameCount}`)
+  }
+  const limit = Error.stackTraceLimit
+  if (typeof limit === 'number') Error.stackTraceLimit = Math.ceil(frameCount) + 1
+  const stack = String(new Error().stack ?? '')
+  if (typeof limit === 'number') Error.stackTraceLimit = limit
+  const frames = stack.split('\n').map(parseFrame).filter(Boolean)
+  // The first frame is this function.
+  return frames.slice(1, frameCount + 1)
+}
+
+/** The first, deprecated name of getCallSites. */
+export const getCallSite = getCallSites
+
+/** Node's `util.transferableAbortController()`: an AbortController (signals are not transferable here). */
+export function transferableAbortController() {
+  return new AbortController()
+}
+
+/** Node's `util.transferableAbortSignal(signal)`: the signal itself. */
+export function transferableAbortSignal(signal) {
+  if (!(signal instanceof AbortSignal)) {
+    throw argsError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "signal" argument must be an instance of AbortSignal. Received ${received(signal)}`)
+  }
+  return signal
 }
 
 // Legacy helpers, deprecated in Node but still common in older packages.
@@ -742,7 +1299,8 @@ export function _extend(target, source) {
 const util = {
   format, formatWithOptions, inspect, promisify, callbackify, inherits, deprecate, debuglog, debug,
   isDeepStrictEqual, types, TextEncoder, TextDecoder, stripVTControlCharacters, styleText, toUSVString,
-  aborted, getSystemErrorName, isArray, isBoolean, isBuffer, isDate, isError, isFunction, isNull,
+  aborted, getSystemErrorName, getSystemErrorMap, getSystemErrorMessage, parseArgs, parseEnv, MIMEType, MIMEParams, getCallSites,
+  getCallSite, transferableAbortController, transferableAbortSignal, isArray, isBoolean, isBuffer, isDate, isError, isFunction, isNull,
   isNullOrUndefined, isNumber, isObject, isPrimitive, isRegExp, isString, isSymbol, isUndefined, log, _extend,
 }
 

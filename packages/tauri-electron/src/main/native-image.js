@@ -342,6 +342,8 @@ function scaleFromName(p) {
 
 export const nativeImage = {
   createEmpty: () => new NativeImage(),
+  /** macOS SF Symbols are not reachable: an empty image, as Electron gives for an unknown symbol. */
+  createMenuSymbol: () => new NativeImage(),
   /**
    * Absolute paths on disk are read synchronously through Node `fs`; the
    * app's own files (and everything when `fs` is unavailable) are fetched

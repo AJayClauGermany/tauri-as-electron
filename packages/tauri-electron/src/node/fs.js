@@ -26,16 +26,28 @@
  * `watch` / `promises.watch` (notify, in Rust) and `watchFile` (polling)
  * are in ./fs-watch.js.
  *
- * Not implemented yet (they throw NotImplementedError): `cp`, `opendir`,
- * `link`, `chown`.
+ * `cp`, `glob` and `opendir` are built here on the operations above: `cp`
+ * follows Node's own algorithm (its errors are the `SystemError`s of Node's
+ * JavaScript implementation, in the sync variant too); `glob` yields its
+ * matches in directory order, not in Node's; a `Dir` lists its directory
+ * once, when it is opened. `readv` / `writev` are one read / one write.
+ * `openAsBlob` reads the whole file.
+ *
+ * Not implemented yet (they throw NotImplementedError): `link`, `chown`.
+ * Absent, because nothing here can do them correctly (no descriptor variants
+ * of chmod / chown / utimes in Rust, and `utimes` follows symbolic links):
+ * `fchmod`, `fchown`, `futimes`, `lchmod`, `lchown`, `lutimes`, `statfs`
+ * (`fs.promises` has throwing `lchmod`, `lchown`, `lutimes`, `statfs`).
  */
 import { Buffer } from './buffer.js'
 import { native, hasFeature, featureError } from '../internal/native.js'
 import { nodeCallSync, nodeFailure, noTauri, parseJson, plainBytes, encodeFrame, responseBytes } from '../internal/node-bridge.js'
 import { inTauri, isPackagedBuild, explainError, NotImplementedError } from '../internal/runtime.js'
 import { resolveAppPath } from '../internal/app-files.js'
-import { platform } from '../process.js'
+import processShim, { platform } from '../process.js'
 import { fileURLToPath } from '../url.js'
+import posixPath from '../path.js'
+import { GLOBSTAR, parsePattern, matchesGlob } from '../internal/glob.js'
 import { EventEmitter } from '../internal/emitter.js'
 import { Readable, Writable } from './stream.js'
 import { createWatchApi } from './fs-watch.js'
@@ -54,9 +66,12 @@ export const constants = Object.freeze({
   F_OK, R_OK, W_OK, X_OK,
   COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4,
   UV_FS_COPYFILE_EXCL: 1, UV_FS_COPYFILE_FICLONE: 2, UV_FS_COPYFILE_FICLONE_FORCE: 4,
-  UV_FS_SYMLINK_DIR: 1, UV_FS_SYMLINK_JUNCTION: 2,
+  UV_FS_SYMLINK_DIR: 1, UV_FS_SYMLINK_JUNCTION: 2, UV_FS_O_FILEMAP: 0,
+  UV_DIRENT_UNKNOWN: 0, UV_DIRENT_FILE: 1, UV_DIRENT_DIR: 2, UV_DIRENT_LINK: 3, UV_DIRENT_FIFO: 4, UV_DIRENT_SOCKET: 5,
+  UV_DIRENT_CHAR: 6, UV_DIRENT_BLOCK: 7,
   O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128, O_NOCTTY: 256, O_TRUNC: 512,
   O_APPEND: 1024, O_DIRECTORY: 65536, O_NOFOLLOW: 131072, O_SYNC: 1052672, O_DSYNC: 4096, O_NONBLOCK: 2048,
+  O_NOATIME: 262144, O_DIRECT: 16384,
   S_IFMT: 0o170000, S_IFREG: 0o100000, S_IFDIR: 0o040000, S_IFCHR: 0o020000, S_IFBLK: 0o060000,
   S_IFIFO: 0o010000, S_IFLNK: 0o120000, S_IFSOCK: 0o140000,
   S_IRWXU: 0o700, S_IRUSR: 0o400, S_IWUSR: 0o200, S_IXUSR: 0o100,
@@ -136,6 +151,10 @@ function invalidArgType(name, expected, value) {
 
 function invalidArgValue(name, value, reason = 'is invalid') {
   return argError(TypeError, 'ERR_INVALID_ARG_VALUE', `The argument '${name}' ${reason}. Received ${typeof value === 'string' ? `'${value}'` : String(value)}`)
+}
+
+function invalidPropertyType(name, expected, value) {
+  return argError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" property must be ${expected}. Received ${describe(value)}`)
 }
 
 function unavailable(api, reason, hint) {
@@ -298,6 +317,14 @@ function toLength(value, name, max) {
   if (!Number.isInteger(value)) throw outOfRange(name, 'an integer', value)
   if (value < 0 || value > max) throw outOfRange(name, `>= 0 && <= ${max}`, value)
   return value
+}
+
+/** `readv` / `writev`: a list of views, as one byte count. */
+function toViews(buffers) {
+  if (!Array.isArray(buffers) || !buffers.every((buffer) => ArrayBuffer.isView(buffer))) {
+    throw invalidArgType('buffers', 'an ArrayBufferView[]', buffers)
+  }
+  return buffers.map((buffer) => new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength))
 }
 
 const R = { read: true }
@@ -702,6 +729,63 @@ const plans = {
       args: { target: link, path: target(path, { write: true, syscall: 'symlink' }), ...(type ? { type: String(type) } : {}) },
     }
   },
+
+  /** One read of the buffers' total length, spread over them in order. */
+  readv(fd, buffers, position) {
+    fd = toFd(fd)
+    const views = toViews(buffers)
+    const total = views.reduce((sum, view) => sum + view.byteLength, 0)
+    const spread = (bytesRead) => [bytesRead, buffers]
+    if (total === 0) return { constant: 0, spread }
+    return {
+      op: 'fdRead',
+      args: { fd, length: total, position: typeof position === 'number' ? toPosition(position) : null },
+      finish: (bytes) => {
+        let offset = 0
+        for (const view of views) {
+          if (offset >= bytes.byteLength) break
+          const part = bytes.subarray(offset, offset + view.byteLength)
+          view.set(part)
+          offset += part.byteLength
+        }
+        return bytes.byteLength
+      },
+      spread,
+    }
+  },
+
+  /** One write of the buffers, joined. */
+  writev(fd, buffers, position) {
+    fd = toFd(fd)
+    const views = toViews(buffers)
+    const spread = (written) => [written, buffers]
+    if (views.length === 0) return { constant: 0, spread }
+    const data = new Uint8Array(views.reduce((sum, view) => sum + view.byteLength, 0))
+    let offset = 0
+    for (const view of views) {
+      data.set(view, offset)
+      offset += view.byteLength
+    }
+    return { op: 'fdWrite', args: { fd, position: typeof position === 'number' ? toPosition(position) : null }, data, spread }
+  },
+
+  /** The directory's entries, listed now, as a Dir. */
+  opendir(path, options) {
+    const { encoding, bufferSize, recursive } = getOptions(options, { encoding: 'utf8', bufferSize: 32, recursive: false })
+    if (typeof bufferSize !== 'number') throw invalidPropertyType('options.bufferSize', 'of type number', bufferSize)
+    if (!Number.isInteger(bufferSize) || bufferSize < 1 || bufferSize > 4294967295) {
+      throw outOfRange('options.bufferSize', Number.isInteger(bufferSize) ? '>= 1 && <= 4294967295' : 'an integer', bufferSize)
+    }
+    const listing = plans.readdir(path, { encoding, withFileTypes: true, recursive: Boolean(recursive) })
+    return {
+      ...listing,
+      finish: (entries) => new Dir(toPathString(path), listing.finish(entries)),
+      recover: (error) => {
+        if (error?.syscall !== 'scandir') throw error
+        throw nodeError({ code: error.code, errno: error.errno, syscall: 'opendir', path: error.path })
+      },
+    }
+  },
 }
 
 function runSync(api, plan) {
@@ -791,6 +875,9 @@ export const fstatSync = syncVariant('fstat')
 export const fsyncSync = syncVariant('fsync')
 export const fdatasyncSync = syncVariant('fdatasync')
 export const ftruncateSync = syncVariant('ftruncate')
+export const readvSync = syncVariant('readv')
+export const writevSync = syncVariant('writev')
+export const opendirSync = syncVariant('opendir')
 
 /** Never throws for a missing or invalid path, like Node; a misconfigured app still hears about it. */
 export function existsSync(path) {
@@ -852,6 +939,16 @@ export class FileHandle extends EventEmitter {
     const plan = plans.write(this[kFd], data, a, b, c)
     const bytesWritten = await runAsync('filehandle.write', plan)
     return { bytesWritten, buffer: plan.spread(bytesWritten)[1] }
+  }
+
+  async readv(buffers, position) {
+    if (this[kFd] < 0) throw closedError('read')
+    return { bytesRead: await runAsync('filehandle.readv', plans.readv(this[kFd], buffers, position)), buffers }
+  }
+
+  async writev(buffers, position) {
+    if (this[kFd] < 0) throw closedError('write')
+    return { bytesWritten: await runAsync('filehandle.writev', plans.writev(this[kFd], buffers, position)), buffers }
   }
 
   readFile(options) {
@@ -1100,6 +1197,10 @@ export class WriteStream extends Writable {
   }
 }
 
+// Node's older names for the two classes.
+export const FileReadStream = ReadStream
+export const FileWriteStream = WriteStream
+
 export function createReadStream(path, options) {
   return new ReadStream(path, options)
 }
@@ -1129,14 +1230,13 @@ export const promises = {
   utimes: promiseVariant('utimes'),
   readlink: promiseVariant('readlink'),
   symlink: promiseVariant('symlink'),
+  opendir: promiseVariant('opendir'),
   async open(path, flags, mode) {
     return new FileHandle(await runAsync('fs.promises.open', plans.open(path, flags, mode)))
   },
   constants,
 }
 for (const [name, hint] of [
-  ['opendir', 'fs.opendir is not implemented yet: use readdir.'],
-  ['cp', 'fs.cp is not implemented yet: use copyFile, mkdir and readdir.'],
   ['link', 'Hard links are not implemented yet.'],
   ['chown', 'chown is not implemented yet.'],
   ['lchown', 'lchown is not implemented yet.'],
@@ -1193,6 +1293,9 @@ export const fstat = callbackVariant('fstat')
 export const fsync = callbackVariant('fsync')
 export const fdatasync = callbackVariant('fdatasync')
 export const ftruncate = callbackVariant('ftruncate')
+export const readv = callbackVariant('readv')
+export const writev = callbackVariant('writev')
+export const opendir = callbackVariant('opendir')
 
 /** Deprecated in Node, still common: the callback gets a boolean only. */
 export function exists(path, callback) {
@@ -1205,12 +1308,534 @@ export function exists(path, callback) {
     )
 }
 
+// --- Dir (opendir) ------------------------------------------------------------------------------------------
+
+const kDirPath = Symbol('path')
+const kDirEntries = Symbol('entries')
+const kDirClosed = Symbol('closed')
+const kDirReading = Symbol('reading')
+
+const dirClosed = () => argError(Error, 'ERR_DIR_CLOSED', 'Directory handle was closed')
+const dirBusy = () =>
+  argError(Error, 'ERR_DIR_CONCURRENT_OPERATION', 'Cannot do synchronous work on directory handle with concurrent asynchronous operations')
+
+function checkDirCallback(callback) {
+  if (typeof callback !== 'function') throw invalidArgType('callback', 'of type function', callback)
+}
+
+/**
+ * fs.Dir. The directory is listed once, when it is opened (`opendir` is a
+ * `readdir` with file types here), so entries created later do not appear
+ * and reading never fails; closing only marks the Dir closed.
+ */
+export class Dir {
+  constructor(path, entries) {
+    this[kDirPath] = path
+    this[kDirEntries] = entries
+    this[kDirClosed] = false
+    this[kDirReading] = 0
+  }
+
+  get path() {
+    return this[kDirPath]
+  }
+
+  /** The next Dirent, or null at the end: a promise, or through `callback`. */
+  read(callback) {
+    if (callback !== undefined) {
+      checkDirCallback(callback)
+      if (this[kDirClosed]) throw dirClosed()
+      this.read().then((entry) => callback(null, entry), callback)
+      return undefined
+    }
+    if (this[kDirClosed]) return Promise.reject(dirClosed())
+    const entry = this[kDirEntries].shift() ?? null
+    this[kDirReading]++
+    return Promise.resolve().then(() => {
+      this[kDirReading]--
+      return entry
+    })
+  }
+
+  readSync() {
+    if (this[kDirClosed]) throw dirClosed()
+    if (this[kDirReading]) throw dirBusy()
+    return this[kDirEntries].shift() ?? null
+  }
+
+  close(callback) {
+    if (callback !== undefined) {
+      checkDirCallback(callback)
+      this.close().then(() => callback(null), callback)
+      return undefined
+    }
+    if (this[kDirClosed]) return Promise.reject(dirClosed())
+    this[kDirClosed] = true
+    return Promise.resolve()
+  }
+
+  closeSync() {
+    if (this[kDirClosed]) throw dirClosed()
+    if (this[kDirReading]) throw dirBusy()
+    this[kDirClosed] = true
+  }
+
+  /** `for await (const dirent of dir)`: closes the Dir when the loop ends. */
+  async *entries() {
+    try {
+      for (;;) {
+        const entry = await this.read()
+        if (entry === null) break
+        yield entry
+      }
+    } finally {
+      if (!this[kDirClosed]) await this.close()
+    }
+  }
+
+  [Symbol.asyncIterator]() {
+    return this.entries()
+  }
+
+  [Symbol.dispose ?? Symbol.for('nodejs.dispose')]() {
+    if (!this[kDirClosed]) this.closeSync()
+  }
+
+  async [Symbol.asyncDispose ?? Symbol.for('nodejs.asyncDispose')]() {
+    if (!this[kDirClosed]) await this.close()
+  }
+}
+
+// --- operations of several steps: cp, glob ----------------------------------------------------------------
+//
+// One generator per operation, for its sync, promise and callback variants:
+// it yields plans (run on the blocking bridge, or on the command) and
+// `{ call }` steps for the caller's own functions, which may be asynchronous
+// in the non-blocking variants.
+
+function driveSync(api, steps) {
+  let step = steps.next()
+  while (!step.done) {
+    let value
+    try {
+      value = typeof step.value.call === 'function' ? step.value.call(false) : runSync(api, step.value)
+    } catch (error) {
+      step = steps.throw(error)
+      continue
+    }
+    step = steps.next(value)
+  }
+  return step.value
+}
+
+async function driveAsync(api, steps) {
+  let step = steps.next()
+  while (!step.done) {
+    let value
+    try {
+      value = typeof step.value.call === 'function' ? await step.value.call(true) : await runAsync(api, step.value)
+    } catch (error) {
+      step = steps.throw(error)
+      continue
+    }
+    step = steps.next(value)
+  }
+  return step.value
+}
+
+/** Node's callback form of a promise-returning function: the callback is last and runs asynchronously. */
+function withCallback(promised) {
+  return function (...args) {
+    const callback = args.pop()
+    if (typeof callback !== 'function') throw invalidArgType('cb', 'of type function', callback)
+    Promise.resolve()
+      .then(() => promised(...args))
+      .then(
+        (value) => queueMicrotask(() => callback(null, value)),
+        (error) => queueMicrotask(() => callback(error)),
+      )
+  }
+}
+
+/** Path rules of the platform the files are on (`path` itself is POSIX everywhere). */
+const nativePath = isWindows ? posixPath.win32 : posixPath
+
+/** `p` as an absolute path, for comparing paths as strings. */
+function absolutePath(p) {
+  return nativePath.isAbsolute(p) ? nativePath.resolve(p) : nativePath.resolve(processShim.cwd(), p)
+}
+
+// --- cp -----------------------------------------------------------------------------------------------------
+
+const CP_ERRNO = { EEXIST: 17, EINVAL: 22, EISDIR: 21, ENOTDIR: 20 }
+
+/** Node's SystemError for a refused copy: `Target already exists: cp returned EEXIST (/b already exists) /b`. */
+function cpError(code, title, uvCode, message, path) {
+  const errno = CP_ERRNO[uvCode]
+  const error = nodeError({ code, errno, syscall: 'cp', path, message: `${title}: cp returned ${uvCode} (${message}) ${path}` })
+  error.info = { message, path, syscall: 'cp', errno, code: uvCode }
+  return error
+}
+
+const cpInvalid = (message, path) => cpError('ERR_FS_CP_EINVAL', 'Invalid src or dest', 'EINVAL', message, path)
+
+const CP_DEFAULTS = { dereference: false, errorOnExist: false, filter: undefined, force: true, preserveTimestamps: false, recursive: false, verbatimSymlinks: false }
+
+function cpOptions(options) {
+  if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
+    throw invalidArgType('options', 'of type object', options)
+  }
+  const opts = { ...CP_DEFAULTS, ...options }
+  for (const name of ['dereference', 'errorOnExist', 'force', 'preserveTimestamps', 'recursive', 'verbatimSymlinks']) {
+    if (typeof opts[name] !== 'boolean') throw invalidPropertyType(`options.${name}`, 'of type boolean', opts[name])
+  }
+  if (opts.mode === undefined || opts.mode === null) opts.mode = 0
+  else if (typeof opts.mode !== 'number' || !Number.isInteger(opts.mode)) throw invalidArgType('mode', 'of type number', opts.mode)
+  if (opts.dereference && opts.verbatimSymlinks) {
+    throw argError(TypeError, 'ERR_INCOMPATIBLE_OPTION_PAIR', 'Option "dereference" cannot be used in combination with option "verbatimSymlinks"')
+  }
+  if (opts.filter !== undefined && typeof opts.filter !== 'function') throw invalidPropertyType('options.filter', 'of type function', opts.filter)
+  return opts
+}
+
+/** The same file by inode; by path where there are no inode numbers (Windows). */
+function sameFile(a, b, pathA, pathB) {
+  if (b.ino && b.dev) return b.ino === a.ino && b.dev === a.dev
+  const [x, y] = [absolutePath(pathA), absolutePath(pathB)]
+  return isWindows ? x.toLowerCase() === y.toLowerCase() : x === y
+}
+
+const pathParts = (p) => absolutePath(p).split(nativePath.sep).filter(Boolean)
+
+/** Whether `child` is `parent` or below it, by their paths alone. */
+function isInside(parent, child) {
+  const parts = pathParts(child)
+  return pathParts(parent).every((part, index) => parts[index] === part)
+}
+
+/** A directory as a real absolute path: a relative one is resolved by Rust, against its working directory. */
+function* absoluteDir(dir) {
+  const real = target(dir)
+  return nativePath.isAbsolute(real) ? real : yield plans.realpath(dir)
+}
+
+/** Apply `filter` and stat both ends: null when filtered out, else `{ srcStat, destStat }`. */
+function* cpCheck(src, dest, opts) {
+  if (opts.filter) {
+    const keep = yield {
+      call(isAsync) {
+        const result = opts.filter(src, dest)
+        if (!isAsync && typeof result?.then === 'function') {
+          throw argError(TypeError, 'ERR_INVALID_RETURN_VALUE', 'Expected boolean to be returned from the "filter" function but got an instance of Promise.')
+        }
+        return result
+      },
+    }
+    if (!keep) return null
+  }
+  const stat = opts.dereference ? plans.stat : plans.lstat
+  const srcStat = yield stat(src)
+  const destStat = yield stat(dest, { throwIfNoEntry: false })
+  if (destStat) {
+    if (sameFile(srcStat, destStat, src, dest)) throw cpInvalid('src and dest cannot be the same', dest)
+    if (srcStat.isDirectory() && !destStat.isDirectory()) {
+      throw cpError('ERR_FS_CP_DIR_TO_NON_DIR', 'Cannot overwrite non-directory with directory', 'EISDIR', `cannot overwrite non-directory ${dest} with directory ${src}`, dest)
+    }
+    if (!srcStat.isDirectory() && destStat.isDirectory()) {
+      throw cpError('ERR_FS_CP_NON_DIR_TO_DIR', 'Cannot overwrite directory with non-directory', 'ENOTDIR', `cannot overwrite directory ${dest} with non-directory ${src}`, dest)
+    }
+  }
+  if (srcStat.isDirectory() && isInside(src, dest)) throw cpInvalid(`cannot copy ${src} to a subdirectory of self ${dest}`, dest)
+  return { srcStat, destStat }
+}
+
+/** Refuse a destination whose parent directories include the source (found by inode, so through links too). */
+function* cpCheckParents(src, srcStat, dest) {
+  const srcParent = absolutePath(nativePath.dirname(src))
+  let destParent = absolutePath(nativePath.dirname(dest))
+  while (destParent !== srcParent && destParent !== nativePath.parse(destParent).root) {
+    const destStat = yield plans.stat(destParent, { throwIfNoEntry: false })
+    if (!destStat) return
+    if (destStat.ino && destStat.dev && destStat.ino === srcStat.ino && destStat.dev === srcStat.dev) {
+      throw cpInvalid(`cannot copy ${src} to a subdirectory of self ${dest}`, dest)
+    }
+    destParent = nativePath.dirname(destParent)
+  }
+}
+
+function* cpLink(destStat, src, dest, opts) {
+  let linked = yield plans.readlink(src)
+  if (!opts.verbatimSymlinks && !nativePath.isAbsolute(linked)) linked = nativePath.resolve(yield* absoluteDir(nativePath.dirname(src)), linked)
+  if (!destStat) {
+    yield plans.symlink(linked, dest)
+    return
+  }
+  let existing
+  try {
+    existing = yield plans.readlink(dest)
+  } catch (error) {
+    // The destination is not a link: symlink() reports it.
+    if (error?.code !== 'EINVAL' && error?.code !== 'UNKNOWN') throw error
+    yield plans.symlink(linked, dest)
+    return
+  }
+  if (!nativePath.isAbsolute(existing)) existing = nativePath.resolve(yield* absoluteDir(nativePath.dirname(dest)), existing)
+  // Only links to directories can clash (a link to a file may replace an equal one, as in cpSync).
+  if (!(yield plans.stat(src, { throwIfNoEntry: false }))?.isDirectory()) {
+    yield plans.unlink(dest)
+    yield plans.symlink(linked, dest)
+    return
+  }
+  if (isInside(linked, existing)) throw cpInvalid(`cannot copy ${linked} to a subdirectory of self ${existing}`, dest)
+  // Replacing the link would remove what the new one points into.
+  if (isInside(existing, linked)) {
+    throw cpError('ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY', 'Cannot overwrite symlink in subdirectory of self', 'EINVAL', `cannot overwrite ${existing} with ${linked}`, dest)
+  }
+  yield plans.unlink(dest)
+  yield plans.symlink(linked, dest)
+}
+
+/** Copy one entry (and, with `recursive`, what is below it); `destStat` is what is there now. */
+function* cpEntry(destStat, src, dest, opts) {
+  const srcStat = yield opts.dereference ? plans.stat(src) : plans.lstat(src)
+  if (srcStat.isDirectory()) {
+    if (!opts.recursive) throw cpError('ERR_FS_EISDIR', 'Path is a directory', 'EISDIR', `${src} is a directory (not copied)`, src)
+    if (!destStat) yield plans.mkdir(dest)
+    for (const name of yield plans.readdir(src)) {
+      const [from, to] = [nativePath.join(src, name), nativePath.join(dest, name)]
+      const checked = yield* cpCheck(from, to, opts)
+      if (checked) yield* cpEntry(checked.destStat, from, to, opts)
+    }
+    if (!destStat) yield plans.chmod(dest, srcStat.mode & 0o7777)
+  } else if (srcStat.isFile() || srcStat.isCharacterDevice() || srcStat.isBlockDevice()) {
+    if (destStat) {
+      if (!opts.force) {
+        if (opts.errorOnExist) throw cpError('ERR_FS_CP_EEXIST', 'Target already exists', 'EEXIST', `${dest} already exists`, dest)
+        return
+      }
+      yield plans.unlink(dest)
+    }
+    yield plans.copyFile(src, dest, opts.mode)
+    if (opts.preserveTimestamps) {
+      // A read-only copy must be writable to take the times.
+      if ((srcStat.mode & 0o200) === 0) yield plans.chmod(dest, (srcStat.mode & 0o7777) | 0o200)
+      const fresh = yield plans.stat(src)
+      yield plans.utimes(dest, fresh.atime, fresh.mtime)
+    }
+    yield plans.chmod(dest, srcStat.mode & 0o7777)
+  } else if (srcStat.isSymbolicLink()) {
+    yield* cpLink(destStat, src, dest, opts)
+  } else if (srcStat.isSocket()) {
+    throw cpError('ERR_FS_CP_SOCKET', 'Cannot copy a socket file', 'EINVAL', `cannot copy a socket file: ${dest}`, dest)
+  } else if (srcStat.isFIFO()) {
+    throw cpError('ERR_FS_CP_FIFO_PIPE', 'Cannot copy a FIFO pipe', 'EINVAL', `cannot copy a FIFO pipe: ${dest}`, dest)
+  } else {
+    throw cpError('ERR_FS_CP_UNKNOWN', 'Cannot copy an unknown file type', 'EINVAL', `cannot copy an unknown file type: ${dest}`, dest)
+  }
+}
+
+function* cpSteps(src, dest, options) {
+  const opts = cpOptions(options)
+  src = toPathString(src, 'src')
+  dest = toPathString(dest, 'dest')
+  const checked = yield* cpCheck(src, dest, opts)
+  if (!checked) return
+  yield* cpCheckParents(src, checked.srcStat, dest)
+  const parent = nativePath.dirname(dest)
+  if (!(yield plans.exists(parent))) yield plans.mkdir(parent, { recursive: true })
+  yield* cpEntry(checked.destStat, src, dest, opts)
+}
+
+/** fs.cpSync(src, dest[, options]). `filter` must answer synchronously. */
+export function cpSync(src, dest, options) {
+  driveSync('fs.cpSync', cpSteps(src, dest, options))
+}
+
+promises.cp = async function cp(src, dest, options) {
+  await driveAsync('fs.promises.cp', cpSteps(src, dest, options))
+}
+
+/** fs.cp(src, dest[, options], callback). */
+export const cp = withCallback(async (src, dest, options) => {
+  await driveAsync('fs.cp', cpSteps(src, dest, options))
+})
+
+// --- glob ---------------------------------------------------------------------------------------------------
+
+function statType(stats) {
+  if (stats.isDirectory()) return 'dir'
+  if (stats.isSymbolicLink()) return 'symlink'
+  if (stats.isFile()) return 'file'
+  if (stats.isBlockDevice()) return 'block'
+  if (stats.isCharacterDevice()) return 'char'
+  if (stats.isFIFO()) return 'fifo'
+  return stats.isSocket() ? 'socket' : 'unknown'
+}
+
+/**
+ * The paths matching `pattern` (a string or several), relative to `cwd`
+ * (absolute for absolute patterns), each once. Directories are read one at a
+ * time and only where the pattern can match: `**` does not enter
+ * directories whose name starts with a dot, nor symbolic links.
+ */
+function* globSteps(pattern, options) {
+  if (options !== undefined && (options === null || typeof options !== 'object')) throw invalidArgType('options', 'of type object', options)
+  const { cwd = processShim.cwd(), exclude, withFileTypes = false } = options ?? {}
+  const patterns = Array.isArray(pattern) ? pattern : [pattern]
+  for (const item of patterns) if (typeof item !== 'string') throw invalidArgType('patterns', 'of type string', item)
+  if (exclude !== undefined && typeof exclude !== 'function' && !(Array.isArray(exclude) && exclude.every((item) => typeof item === 'string'))) {
+    throw invalidPropertyType('options.exclude', 'of type function or string[]', exclude)
+  }
+  const root = toPathString(cwd, 'cwd')
+  const nocase = isWindows || platform === 'darwin'
+  const found = new Map()
+  const listings = new Map()
+
+  // `exclude`: a function of the entry's name (its Dirent with `withFileTypes`), or patterns for its path.
+  const excluded = (dirent, shown) => {
+    if (typeof exclude === 'function') return Boolean(exclude(withFileTypes ? dirent : dirent.name))
+    return Boolean(exclude?.some((item) => matchesGlob(shown, item, { windows: isWindows, nocase })))
+  }
+  const below = (shown, name) => (shown === '' ? name : shown.endsWith(nativePath.sep) ? shown + name : shown + nativePath.sep + name)
+
+  /** The entries of a directory; none when it cannot be read. */
+  function* list(dir) {
+    if (!listings.has(dir)) {
+      let entries = []
+      try {
+        entries = yield plans.readdir(dir, { withFileTypes: true })
+      } catch (error) {
+        if (error instanceof NotImplementedError) throw error
+      }
+      listings.set(dir, entries)
+    }
+    return listings.get(dir)
+  }
+
+  function* stats(path, plan) {
+    try {
+      return yield plan(path, { throwIfNoEntry: false })
+    } catch (error) {
+      if (error instanceof NotImplementedError) throw error
+      return undefined
+    }
+  }
+
+  function* isDirectory(path, dirent) {
+    if (dirent.isDirectory()) return true
+    return dirent.isSymbolicLink() && Boolean((yield* stats(path, plans.stat))?.isDirectory())
+  }
+
+  /** The Dirent of a path that no listing gave. */
+  function* direntOf(path) {
+    const stat = yield* stats(path, plans.lstat)
+    return stat ? new Dirent(nativePath.basename(path), statType(stat), nativePath.dirname(path)) : null
+  }
+
+  const add = (shown, dirent) => {
+    const key = shown === '' ? '.' : shown
+    if (!found.has(key)) found.set(key, dirent)
+  }
+
+  /** `**` (parts[i]) below `dir`; its match of no directory at all is the caller's. */
+  function* walkAll(dir, shown, parts, i) {
+    const last = i === parts.length - 1
+    for (const entry of yield* list(dir)) {
+      if (entry.name.startsWith('.')) continue
+      const [path, name] = [nativePath.join(dir, entry.name), below(shown, entry.name)]
+      if (excluded(entry, name)) continue
+      if (last) add(name, entry)
+      if (!entry.isDirectory()) continue
+      if (!last) yield* walk(path, name, parts, i + 1, entry)
+      yield* walkAll(path, name, parts, i)
+    }
+  }
+
+  /** Match parts[i…] in the directory `dir`, shown as `shown` ('' is `cwd`); `dirent` is its entry when known. */
+  function* walk(dir, shown, parts, i, dirent) {
+    const part = parts[i]
+    if (part === undefined || part === '') {
+      // The pattern ends here (with a slash, `.`, `..` or `**`): the directory itself.
+      dirent ??= yield* direntOf(dir)
+      if (dirent && (yield* isDirectory(dir, dirent)) && !excluded(dirent, shown === '' ? '.' : shown)) add(shown, dirent)
+      return
+    }
+    const last = i === parts.length - 1
+    if (part === '.') {
+      yield* walk(dir, shown, parts, i + 1)
+    } else if (part === '..') {
+      const up = nativePath.join(shown || '.', '..')
+      yield* walk(nativePath.join(dir, '..'), up === '.' ? '' : up, parts, i + 1)
+    } else if (part === GLOBSTAR) {
+      yield* walk(dir, shown, parts, i + 1, dirent)
+      yield* walkAll(dir, shown, parts, i)
+    } else if (typeof part === 'string') {
+      const [path, name] = [nativePath.join(dir, part), below(shown, part)]
+      if (!last) {
+        yield* walk(path, name, parts, i + 1)
+        return
+      }
+      const entry = yield* direntOf(path)
+      if (entry && !excluded(entry, name)) add(name, entry)
+    } else {
+      for (const entry of yield* list(dir)) {
+        if (!part.test(entry.name)) continue
+        const [path, name] = [nativePath.join(dir, entry.name), below(shown, entry.name)]
+        if (excluded(entry, name)) continue
+        if (last) add(name, entry)
+        else if (entry.isDirectory() || entry.isSymbolicLink()) yield* walk(path, name, parts, i + 1, entry)
+      }
+    }
+  }
+
+  for (const item of patterns) {
+    for (const parts of parsePattern(item, { nocase, literals: true })) {
+      if (parts.length === 1 && parts[0] === '') continue
+      const drive = isWindows && typeof parts[0] === 'string' && /^[a-zA-Z]:$/.test(parts[0]) ? `${parts[0]}\\` : null
+      if (parts[0] === '') yield* walk(nativePath.sep, nativePath.sep, parts, 1)
+      else if (drive) yield* walk(drive, drive, parts, 1)
+      else yield* walk(root, '', parts, 0)
+    }
+  }
+  return withFileTypes ? [...found.values()] : [...found.keys()]
+}
+
+/** fs.globSync(pattern[, options]): `cwd`, `exclude` (a function, or patterns), `withFileTypes`. */
+export function globSync(pattern, options) {
+  return driveSync('fs.globSync', globSteps(pattern, options))
+}
+
+/** fs.promises.glob: an async iterator (the matches are collected first). */
+promises.glob = function glob(pattern, options) {
+  return (async function* () {
+    yield* await driveAsync('fs.promises.glob', globSteps(pattern, options))
+  })()
+}
+
+/** fs.glob(pattern[, options], callback). */
+export function glob(pattern, options, callback) {
+  if (typeof options === 'function') [options, callback] = [undefined, options]
+  if (typeof callback !== 'function') throw invalidArgType('cb', 'of type function', callback)
+  Promise.resolve()
+    .then(() => driveAsync('fs.glob', globSteps(pattern, options)))
+    .then(
+      (matches) => queueMicrotask(() => callback(null, matches)),
+      (error) => queueMicrotask(() => callback(error)),
+    )
+}
+
+// --- openAsBlob --------------------------------------------------------------------------------------------
+
+/** fs.openAsBlob(path[, { type }]): a Blob of the file's bytes, read now (Node's reads on demand). */
+export function openAsBlob(path, options = {}) {
+  if (options === null || typeof options !== 'object') throw invalidArgType('options', 'of type object', options)
+  const type = options.type ?? ''
+  if (typeof type !== 'string') throw invalidPropertyType('options.type', 'of type string', type)
+  return runAsync('fs.openAsBlob', plans.readFile(path)).then((bytes) => new Blob([bytes], { type }))
+}
+
 // --- not implemented yet ---------------------------------------------------------------------------------------
 
-export const cpSync = notYet('fs.cpSync', 'fs.cp is not implemented yet: use copyFileSync, mkdirSync and readdirSync.')
-export const cp = notYet('fs.cp', 'fs.cp is not implemented yet: use copyFile, mkdir and readdir.')
-export const opendirSync = notYet('fs.opendirSync', 'fs.opendir is not implemented yet: use readdirSync.')
-export const opendir = notYet('fs.opendir', 'fs.opendir is not implemented yet: use readdir.')
 export const linkSync = notYet('fs.linkSync', 'Hard links are not implemented yet.')
 export const link = notYet('fs.link', 'Hard links are not implemented yet.')
 export const chownSync = notYet('fs.chownSync', 'chown is not implemented yet.')
@@ -1219,7 +1844,8 @@ export const chown = notYet('fs.chown', 'chown is not implemented yet.')
 // --- default export: the module object, as require('fs') returns it -------------------------------------
 
 const fs = {
-  constants, F_OK, R_OK, W_OK, X_OK, Stats, BigIntStats, Dirent, ReadStream, WriteStream, FileHandle, FSWatcher, StatWatcher, promises,
+  constants, F_OK, R_OK, W_OK, X_OK, Stats, BigIntStats, Dirent, Dir, ReadStream, WriteStream, FileReadStream, FileWriteStream,
+  FileHandle, FSWatcher, StatWatcher, promises,
   readFileSync, writeFileSync, appendFileSync, existsSync, statSync, lstatSync, accessSync, mkdirSync,
   readdirSync, rmSync, unlinkSync, rmdirSync, renameSync, copyFileSync, realpathSync, mkdtempSync,
   truncateSync, chmodSync, utimesSync, readlinkSync, symlinkSync,
@@ -1227,7 +1853,7 @@ const fs = {
   copyFile, realpath, mkdtemp, truncate, chmod, utimes, readlink, symlink,
   openSync, open, closeSync, close, readSync, read, writeSync, write, fstatSync, fstat, fsyncSync, fsync,
   fdatasyncSync, fdatasync, ftruncateSync, ftruncate, createReadStream, createWriteStream, watch, watchFile, unwatchFile, cpSync, cp,
-  opendirSync, opendir, linkSync, link, chownSync, chown,
+  opendirSync, opendir, readvSync, readv, writevSync, writev, globSync, glob, openAsBlob, linkSync, link, chownSync, chown,
 }
 
 export default fs

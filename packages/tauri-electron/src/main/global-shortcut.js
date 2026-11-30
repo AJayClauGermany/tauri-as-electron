@@ -7,6 +7,7 @@ import { toTauriAccelerator } from '../internal/accelerator.js'
 import { report } from '../internal/runtime.js'
 
 const registered = new Map()
+let suspended = false
 
 export const globalShortcut = {
   register(accelerator, callback) {
@@ -14,7 +15,7 @@ export const globalShortcut = {
     if (registered.has(key)) return false
     registered.set(key, callback)
     register(key, (event) => {
-      if (event.state === 'Pressed') registered.get(key)?.()
+      if (event.state === 'Pressed' && !suspended) registered.get(key)?.()
     }).catch((error) => {
       registered.delete(key)
       report(`globalShortcut.register(${accelerator})`)(error)
@@ -40,4 +41,15 @@ export const globalShortcut = {
     registered.clear()
     unregisterAll().catch(report('globalShortcut.unregisterAll'))
   },
+
+  /**
+   * While suspended no callback runs. The keys stay registered with the
+   * system, so other applications do not receive them meanwhile (Electron
+   * hands them back).
+   */
+  setSuspended(value) {
+    suspended = Boolean(value)
+  },
+
+  isSuspended: () => suspended,
 }

@@ -30,7 +30,8 @@
  *    other Node built-ins to stubs that throw a NotImplementedError naming the
  *    Tauri replacement when used (with or without `node:`), and `keytar`,
  *    `better-sqlite3`, `sqlite3`, `node-pty` to versions on
- *    tauri-plugin-electron's `keytar` / `sqlite` / `pty` features,
+ *    tauri-plugin-electron's `keytar` / `sqlite` / `pty` features, and `ws`
+ *    to an implementation on the `net` / `tls` shims,
  *  - tells `fs` where the app's own files are and, in production builds,
  *    stages them in `src-tauri/electron-resources/app/` when that folder
  *    exists (see the Vite plugin),
@@ -126,6 +127,11 @@ const SHIM_FILES = {
   'tauri-electron/dns/promises': path.join(SRC, 'node', 'dns-promises.js'),
   'tauri-electron/vm': path.join(SRC, 'node', 'vm.js'),
   'tauri-electron/worker_threads': path.join(SRC, 'node', 'worker-threads.js'),
+  'tauri-electron/v8': path.join(SRC, 'node', 'v8.js'),
+  // Node's require('cluster') is an EventEmitter.
+  'tauri-electron/cluster': path.join(BUNDLER, 'cluster.cjs'),
+  'tauri-electron/inspector': path.join(SRC, 'node', 'inspector.js'),
+  'tauri-electron/inspector/promises': path.join(SRC, 'node', 'inspector-promises.js'),
   'tauri-electron/remote': path.join(SRC, 'remote', 'index.js'),
   'tauri-electron/remote/renderer': path.join(SRC, 'remote', 'renderer.js'),
   'tauri-electron/remote/main': path.join(SRC, 'remote', 'main.js'),
@@ -134,6 +140,8 @@ const SHIM_FILES = {
   'tauri-electron/better-sqlite3': path.join(BUNDLER, 'better-sqlite3.cjs'),
   'tauri-electron/sqlite3': path.join(BUNDLER, 'sqlite3.cjs'),
   'tauri-electron/node-pty': path.join(SRC, 'native', 'node-pty.js'),
+  // Pure JavaScript, on the net / tls shims; require('ws') is the WebSocket class itself.
+  'tauri-electron/ws': path.join(BUNDLER, 'ws.cjs'),
 }
 
 const SOURCE_FILE = /\.(m?[jt]sx?|c[jt]s)$/

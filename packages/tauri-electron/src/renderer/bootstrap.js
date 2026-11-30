@@ -18,6 +18,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { applyProcessInfo, installProcessShim } from '../process.js'
 import { isRenderer, report } from '../internal/runtime.js'
+import { syncRequest } from '../internal/native.js'
+import { encode, decode } from '../internal/serialize.js'
+import { BEFORE_INPUT_CHANNEL } from '../internal/channels.js'
 import { windowConfig } from './window-config.js'
 import { postToMain, rendererReady, commandHandlers } from './ipc-renderer.js'
 import { registerFilePath } from './web-utils.js'
@@ -30,6 +33,8 @@ installProcessShim()
 
 /** Events the main process listens for (sent by webContents on subscription). */
 const subscribed = new Set()
+/** Run when the main process changes what it listens for (state to report at once). */
+const subscriptionHooks = []
 let forwarding = false
 
 function lifecycle(name, data) {
@@ -225,6 +230,7 @@ function trackPageEvents() {
     if (subscribed.has('console-message')) lifecycle('console-message', { level: 'error', message: `Uncaught ${event.error ?? event.message}`, lineNumber: event.lineno ?? 0, sourceId: event.filename ?? '' })
   })
 
+  let syncInput = true
   const onKey = (event) => {
     if (!subscribed.has('before-input-event')) return
     const modifiers = []
@@ -233,7 +239,7 @@ function trackPageEvents() {
     if (event.altKey) modifiers.push('alt')
     if (event.metaKey) modifiers.push('meta')
     if (event.repeat) modifiers.push('isautorepeat')
-    lifecycle('before-input-event', {
+    const input = {
       type: event.type === 'keydown' ? 'keyDown' : 'keyUp',
       key: event.key,
       code: event.code,
@@ -245,7 +251,26 @@ function trackPageEvents() {
       meta: event.metaKey,
       location: event.location,
       modifiers,
-    })
+    }
+    // Asked synchronously, before the page's own handlers run: when the main
+    // process calls preventDefault(), the page never sees the key (also for
+    // the events webContents.sendInputEvent() dispatches).
+    if (syncInput) {
+      try {
+        const response = syncRequest('sync-ipc', JSON.stringify({ channel: BEFORE_INPUT_CHANNEL, args: encode([input]) }))
+        if (response.status === 200) {
+          if (decode(JSON.parse(response.text)) === true) {
+            event.preventDefault()
+            event.stopImmediatePropagation()
+          }
+          return
+        }
+      } catch {
+        // No synchronous bridge (tauri-plugin-electron missing): report it instead.
+      }
+      syncInput = false
+    }
+    lifecycle('before-input-event', input)
   }
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('keyup', onKey, true)
@@ -266,6 +291,65 @@ function trackPageEvents() {
   window.addEventListener('wheel', (event) => {
     if (event.ctrlKey && subscribed.has('zoom-changed')) lifecycle('zoom-changed', { direction: event.deltaY < 0 ? 'in' : 'out' })
   }, { passive: true })
+
+  // page-favicon-updated: the page's icon links, and again when they change.
+  let favicons = ''
+  const reportFavicons = () => {
+    if (!subscribed.has('page-favicon-updated')) return
+    const urls = [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')].map((link) => link.href).filter(Boolean)
+    const key = urls.join('\n')
+    if (key === favicons) return
+    favicons = key
+    lifecycle('page-favicon-updated', { favicons: urls })
+  }
+  const watchFavicons = () => {
+    reportFavicons()
+    if (document.head) new MutationObserver(reportFavicons).observe(document.head, { subtree: true, childList: true, attributes: true, attributeFilter: ['href', 'rel'] })
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchFavicons, { once: true })
+  else watchFavicons()
+  subscriptionHooks.push(reportFavicons)
+
+  // update-target-url: the link under the pointer ('' when it leaves one).
+  let targetUrl = ''
+  const reportTarget = (url) => {
+    if (url === targetUrl || !subscribed.has('update-target-url')) return
+    targetUrl = url
+    lifecycle('update-target-url', { url })
+  }
+  window.addEventListener('mouseover', (event) => reportTarget(event.target?.closest?.('a[href]')?.href ?? ''), true)
+  document.addEventListener('mouseleave', () => reportTarget(''))
+
+  // media-started-playing / media-paused / audio-state-changed. Media events
+  // do not bubble; capturing on the window sees those of elements in the page.
+  const playing = new Set()
+  let audible = false
+  const reportAudio = () => {
+    const now = [...playing].some((media) => !media.muted && media.volume > 0)
+    if (now === audible) return
+    audible = now
+    if (subscribed.has('audio-state-changed')) lifecycle('audio-state-changed', { audible })
+  }
+  window.addEventListener('playing', (event) => {
+    if (!(event.target instanceof HTMLMediaElement)) return
+    playing.add(event.target)
+    if (subscribed.has('media-started-playing')) lifecycle('media-started-playing', {})
+    reportAudio()
+  }, true)
+  const stopped = (event) => {
+    if (!playing.delete(event.target)) return
+    if (subscribed.has('media-paused')) lifecycle('media-paused', {})
+    reportAudio()
+  }
+  window.addEventListener('pause', stopped, true)
+  window.addEventListener('ended', stopped, true)
+  window.addEventListener('emptied', stopped, true)
+  window.addEventListener('volumechange', reportAudio, true)
+
+  // enter-html-full-screen / leave-html-full-screen: element.requestFullscreen().
+  const onFullscreen = () => lifecycle('html-full-screen', { entered: Boolean(document.fullscreenElement ?? document.webkitFullscreenElement) })
+  document.addEventListener('fullscreenchange', onFullscreen)
+  document.addEventListener('webkitfullscreenchange', onFullscreen)
 }
 
 function safeJson(value) {
@@ -321,6 +405,7 @@ commandHandlers.stop = () => window.stop()
 commandHandlers.subscribe = ({ events }) => {
   subscribed.clear()
   for (const name of events ?? []) subscribed.add(name)
+  for (const hook of subscriptionHooks) hook()
 }
 
 // --- -webkit-app-region: drag -------------------------------------------------------

@@ -146,6 +146,67 @@ export function notDeepStrictEqual(actual, expected, message) {
   fail({ actual, expected, operator: 'notDeepStrictEqual', stackStartFn: notDeepStrictEqual }, message, `Expected "actual" not to be strictly deep-equal to:\n\n${view(expected)}\n`)
 }
 
+const typeTag = (value) => Object.prototype.toString.call(value)
+
+/**
+ * `assert.partialDeepStrictEqual`: `expected` may leave out what `actual`
+ * has. Properties, Map entries and Set members of `expected` must be in
+ * `actual`; an expected array's items must appear in `actual` in the same
+ * order (others may come between); everything else compares strictly.
+ */
+function partialDeepEqual(actual, expected, memo = new Map()) {
+  if (Object.is(actual, expected)) return true
+  if (actual === null || expected === null || typeof actual !== 'object' || typeof expected !== 'object') return false
+  if (typeTag(actual) !== typeTag(expected)) return false
+  if (memo.get(expected) === actual) return true
+  memo.set(expected, actual)
+  if (types.isDate(expected)) {
+    if (actual.getTime() !== expected.getTime()) return false
+  } else if (types.isRegExp(expected)) {
+    if (actual.source !== expected.source || actual.flags !== expected.flags || actual.lastIndex !== expected.lastIndex) return false
+  } else if (types.isBoxedPrimitive(expected) || types.isAnyArrayBuffer(expected) || types.isDataView(expected)) {
+    return isDeepStrictEqual(actual, expected)
+  } else if (types.isNativeError(expected)) {
+    if (actual.name !== expected.name || actual.message !== expected.message) return false
+  } else if (Array.isArray(expected) || types.isTypedArray(expected)) {
+    let index = 0
+    for (let i = 0; i < expected.length; i++) {
+      while (index < actual.length && !partialDeepEqual(actual[index], expected[i], memo)) index++
+      if (index++ >= actual.length) return false
+    }
+    return true
+  } else if (types.isMap(expected)) {
+    for (const [key, value] of expected) {
+      const entry = actual.has(key) ? [key, actual.get(key)] : [...actual].find(([other]) => isDeepStrictEqual(other, key))
+      if (!entry || !partialDeepEqual(entry[1], value, memo)) return false
+    }
+  } else if (types.isSet(expected)) {
+    const rest = [...actual]
+    for (const value of expected) {
+      const index = rest.findIndex((other) => partialDeepEqual(other, value, memo))
+      if (index === -1) return false
+      rest.splice(index, 1)
+    }
+  }
+  const keys = [...Object.keys(expected), ...Object.getOwnPropertySymbols(expected).filter((symbol) => Object.prototype.propertyIsEnumerable.call(expected, symbol))]
+  return keys.every((key) => Object.prototype.propertyIsEnumerable.call(actual, key) && partialDeepEqual(actual[key], expected[key], memo))
+}
+
+export function partialDeepStrictEqual(actual, expected, message) {
+  if (arguments.length < 2) {
+    const error = new TypeError('The "actual" and "expected" arguments must be specified')
+    error.code = 'ERR_MISSING_ARGS'
+    throw error
+  }
+  if (partialDeepEqual(actual, expected)) return
+  const detail = `${diff(actual, expected)}`
+  const custom = message === undefined || message instanceof Error ? message : `${message}\n${detail}`
+  fail(
+    { actual, expected, operator: 'partialDeepStrictEqual', stackStartFn: partialDeepStrictEqual },
+    custom, `Expected values to be partially and strictly deep-equal:\n${detail}`,
+  )
+}
+
 // --- exceptions ---------------------------------------------------------------------------------------
 
 class Comparison {}
@@ -281,6 +342,7 @@ function build(strict) {
     notStrictEqual,
     deepStrictEqual,
     notDeepStrictEqual,
+    partialDeepStrictEqual,
     throws,
     doesNotThrow,
     rejects,

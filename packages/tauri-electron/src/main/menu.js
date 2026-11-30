@@ -12,6 +12,7 @@ import {
   Submenu as TauriSubmenu,
   PredefinedMenuItem,
   CheckMenuItem,
+  IconMenuItem,
 } from '@tauri-apps/api/menu'
 import { LogicalPosition } from '@tauri-apps/api/dpi'
 import { EventEmitter } from '../internal/emitter.js'
@@ -20,6 +21,7 @@ import { toTauriAccelerator } from '../internal/accelerator.js'
 import { report } from '../internal/runtime.js'
 import { platform } from '../process.js'
 import { BrowserWindow } from './browser-window.js'
+import { resolveImage } from './native-image.js'
 
 let nextItemId = 1
 let applicationMenu = null
@@ -186,6 +188,17 @@ export class MenuItem {
     if (this.type === 'checkbox' || this.type === 'radio') {
       this._native = await CheckMenuItem.new({ ...options, checked: this._checked })
     } else {
+      // `icon` (a NativeImage or a path): Tauri's icon item. An image that
+      // cannot be read gives the plain item rather than no item.
+      const icon = this.icon ? await resolveImage(this.icon).catch(() => null) : null
+      if (icon) {
+        try {
+          this._native = await IconMenuItem.new({ ...options, icon })
+          return this._native
+        } catch (error) {
+          report('MenuItem icon')(error)
+        }
+      }
       this._native = await TauriMenuItem.new(options)
     }
     return this._native

@@ -607,6 +607,8 @@ export class View extends EventEmitter {
     this._backgroundColor = String(color)
   }
 
+  setBackgroundBlur() {}
+
   setBorderRadius() {
     warnOnce('View.setBorderRadius', 'View.setBorderRadius() is a no-op in tauri-electron.')
   }

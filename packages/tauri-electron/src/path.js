@@ -12,6 +12,7 @@
  * itself stays POSIX on every platform.
  */
 import win32Path from './node/path-win32.js'
+import { matchesGlob as globMatches } from './internal/glob.js'
 
 export const sep = '/'
 export const delimiter = ':'
@@ -111,6 +112,17 @@ export function toNamespacedPath(p) {
   return p
 }
 
+/** Node's `path.matchesGlob(path, pattern)` (case-insensitive where Node's is: on macOS and Windows). */
+export function matchesGlob(path, pattern) {
+  for (const [name, value] of [['path', path], ['pattern', pattern]]) {
+    if (typeof value === 'string') continue
+    const error = new TypeError(`The "${name}" argument must be of type string. Received ${value === null ? 'null' : typeof value}`)
+    error.code = 'ERR_INVALID_ARG_TYPE'
+    throw error
+  }
+  return globMatches(path, pattern, { nocase: ['darwin', 'win32'].includes(globalThis.process?.platform) })
+}
+
 const path = {
   sep,
   delimiter,
@@ -125,6 +137,7 @@ const path = {
   parse,
   format,
   toNamespacedPath,
+  matchesGlob,
 }
 path.posix = path
 path.win32 = win32Path

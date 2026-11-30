@@ -16,10 +16,10 @@ import * as deepLink from '@tauri-apps/plugin-deep-link'
 import * as autostart from '@tauri-apps/plugin-autostart'
 import { EventEmitter, createEvent } from '../internal/emitter.js'
 import { bus } from '../internal/bus.js'
-import { deferred, isMainProcess, isPackagedBuild, report, warnOnce, NotImplementedError } from '../internal/runtime.js'
+import { deferred, inTauri, isMainProcess, isPackagedBuild, report, warnOnce, NotImplementedError, explainError } from '../internal/runtime.js'
 import { join as joinPath } from '../path.js'
-import { applyProcessInfo, platform } from '../process.js'
-import { loadProcessInfo, processInfo, hasFeature, hasNativePlugin } from '../internal/native.js'
+import processShim, { applyProcessInfo, emitProcessExit, platform } from '../process.js'
+import { loadProcessInfo, processInfo, hasFeature, hasNativePlugin, native, syncRequest } from '../internal/native.js'
 import { addRealRoots, appRoot } from '../internal/app-files.js'
 import { BrowserWindow, onPageLoad } from './browser-window.js'
 import { defaultSession } from './session.js'
@@ -27,6 +27,7 @@ import { configureDownloads, onDownloadEvent } from './downloads.js'
 import { onPermissionRequest } from './permissions.js'
 import { listenTlsAuthEvents } from './tls-auth.js'
 import { Menu } from './menu.js'
+import { nativeImage } from './native-image.js'
 import { startMainBridge } from './ipc-main.js'
 import { initNativeTheme } from './native-theme.js'
 import { initScreen } from './screen.js'
@@ -74,6 +75,32 @@ async function closeStaleWindows() {
   }
 }
 
+function base64Bytes(text) {
+  const binary = atob(text)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+/** `{ name, path, icon }` of the default application for a URL's scheme, or null (synchronous bridge). */
+function protocolApplication(url) {
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(String(url))?.[1]
+  if (!scheme || !inTauri || !hasNativePlugin()) return null
+  try {
+    const response = syncRequest(`protocol-application/${scheme.toLowerCase()}`)
+    return response.status === 200 ? JSON.parse(response.text) : null
+  } catch {
+    return null
+  }
+}
+
+/** `ProcessMetric.memory` (kilobytes) of the app's own process. */
+function metricsMemory() {
+  const resident = Math.round(processShim.memoryUsage().rss / 1024)
+  const peak = typeof processShim.resourceUsage === 'function' ? processShim.resourceUsage().maxRSS : 0
+  return { workingSetSize: resident, peakWorkingSetSize: Math.max(peak, resident) }
+}
+
 class App extends EventEmitter {
   constructor() {
     super()
@@ -100,8 +127,13 @@ class App extends EventEmitter {
       bounce: () => 0,
       cancelBounce() {},
       downloadFinished() {},
-      setBadge: (text) => this.setBadgeCount(Number(text) || 0),
-      getBadge: () => (this._badgeCount ? String(this._badgeCount) : ''),
+      // Any text, as in Electron ('' clears it); a number is also the badge count.
+      setBadge: (text) => {
+        this._dockBadge = String(text ?? '')
+        this._badgeCount = Number(text) || 0
+        getCurrentWindow().setBadgeLabel(this._dockBadge || undefined).catch(report('app.dock.setBadge'))
+      },
+      getBadge: () => this._dockBadge ?? (this._badgeCount ? String(this._badgeCount) : ''),
       hide: () => tauriApp.setDockVisibility(false).catch(report('app.dock.hide')),
       show: () => tauriApp.setDockVisibility(true).catch(report('app.dock.show')),
       isVisible: () => true,
@@ -229,6 +261,8 @@ class App extends EventEmitter {
 
   exit(code = 0) {
     this._quitting = true
+    // Node's process 'exit' event; a listener may change process.exitCode.
+    code = emitProcessExit(code)
     const run = this._relaunchOnExit ? processRelaunch() : processExit(code)
     run.catch(report('app.exit'))
   }
@@ -238,7 +272,13 @@ class App extends EventEmitter {
   }
 
   focus() {
-    BrowserWindow.getAllWindows()[0]?.focus()
+    const windows = BrowserWindow.getAllWindows()
+    ;(BrowserWindow.getFocusedWindow() ?? windows.find((win) => win.isVisible()) ?? windows[0])?.focus()
+  }
+
+  /** Whether one of the app's windows has the focus. */
+  isActive() {
+    return BrowserWindow.getFocusedWindow() !== null
   }
 
   hide() {
@@ -328,8 +368,10 @@ class App extends EventEmitter {
       pid: processInfo()?.pid ?? 0,
       type: 'Browser',
       creationTime: typeof performance !== 'undefined' ? performance.timeOrigin : Date.now(),
-      cpu: { percentCPUUsage: 0, idleWakeupsPerSecond: 0 },
-      memory: { workingSetSize: 0, peakWorkingSetSize: 0 },
+      // Of the app's own process, when the Node layer can ask (process.getCPUUsage,
+      // process.resourceUsage); the webview's processes are not listed.
+      cpu: processShim.getCPUUsage(),
+      memory: metricsMemory(),
       sandboxed: false,
     }]
   }
@@ -398,12 +440,23 @@ class App extends EventEmitter {
   configureHostResolver() {}
   isUnityRunning() { return false }
 
-  getApplicationNameForProtocol() {
-    return ''
+  /**
+   * The application that opens `url`'s scheme (`'https://'`, `'mailto:'`):
+   * its name, or '' when there is none. Asked over the synchronous bridge
+   * [native: gio on Linux, the shell's associations on Windows].
+   */
+  getApplicationNameForProtocol(url) {
+    return protocolApplication(url)?.name ?? ''
   }
 
-  getApplicationInfoForProtocol() {
-    return Promise.reject(new NotImplementedError('app.getApplicationInfoForProtocol', { reason: 'unimplemented', hint: 'Needs a Rust command that queries the OS.' }))
+  /** `{ name, path, icon }` of the application that opens `url`'s scheme; rejects when there is none. */
+  async getApplicationInfoForProtocol(url) {
+    if (platform === 'darwin') throw new NotImplementedError('app.getApplicationInfoForProtocol', { reason: 'unimplemented', hint: 'Not implemented on macOS yet (NSWorkspace).' })
+    const found = protocolApplication(url)
+    if (!found?.name) throw new Error(`No application is registered for ${url}`)
+    let icon = nativeImage.createEmpty()
+    if (found.icon) icon = nativeImage.createFromBuffer(base64Bytes(found.icon))
+    return { name: found.name, path: found.path ?? '', icon }
   }
 
   getJumpListSettings() {
@@ -455,7 +508,27 @@ class App extends EventEmitter {
 
   setAppUserModelId() {}
 
-  disableHardwareAcceleration() {}
+  disableHardwareAcceleration() {
+    this._hardwareAcceleration = false
+  }
+
+  /** What the app asked for: the webview engine decides on its own. */
+  isHardwareAccelerationEnabled() {
+    return this._hardwareAcceleration !== false
+  }
+
+  setDesktopName(name) {
+    this._desktopName = String(name)
+  }
+
+  setClientCertRequestPasswordHandler() {}
+  configureWebAuthn() {}
+  getAccessibilitySupportFeatures() { return [] }
+  setAccessibilitySupportFeatures() {}
+  startAppShimServer() {}
+  stopAppShimServer() {}
+  setToastActivatorCLSID(id) { this._toastActivatorCLSID = String(id) }
+  get toastActivatorCLSID() { return this._toastActivatorCLSID ?? '' }
 
   disableDomainBlockingFor3DAPIs() {}
 
@@ -489,9 +562,22 @@ class App extends EventEmitter {
     return had
   }
 
-  addRecentDocument() {}
+  // Kept by the app only: the system's recent documents (dock menu, jump
+  // list) are not written.
+  addRecentDocument(path) {
+    const list = (this._recentDocuments ??= [])
+    const at = list.indexOf(path)
+    if (at !== -1) list.splice(at, 1)
+    list.unshift(String(path))
+  }
 
-  clearRecentDocuments() {}
+  getRecentDocuments() {
+    return [...(this._recentDocuments ?? [])]
+  }
+
+  clearRecentDocuments() {
+    this._recentDocuments = []
+  }
 
   /** tauri-plugin-autostart. Only `openAtLogin` has an effect. */
   setLoginItemSettings(settings = {}) {
@@ -520,8 +606,24 @@ class App extends EventEmitter {
 
   setJumpList() {}
 
-  getFileIcon() {
-    return Promise.reject(new NotImplementedError('app.getFileIcon', { reason: 'unimplemented', hint: 'Needs a Rust command that asks the OS for the icon.' }))
+  /**
+   * The icon the system shows for a file, as a NativeImage [native]: the icon
+   * theme's icon for the file's type on Linux (as in Electron: per MIME type,
+   * not per file), the shell's icon on Windows. `size`: 'small' (16),
+   * 'normal' (32, the default) or 'large' (48, Electron's 32 on macOS).
+   */
+  async getFileIcon(path, options = {}) {
+    const api = 'app.getFileIcon'
+    if (platform === 'darwin') throw new NotImplementedError(api, { reason: 'unimplemented', hint: 'Not implemented on macOS yet (NSWorkspace iconForFile).' })
+    if (!hasNativePlugin()) throw new NotImplementedError(api, { reason: 'plugin', hint: 'File icons need tauri-plugin-electron.' })
+    const size = { small: 16, normal: 32, large: 48 }[options.size ?? 'normal'] ?? 32
+    let png
+    try {
+      png = await native('file_icon', { path: String(path), size })
+    } catch (error) {
+      throw explainError(api, error)
+    }
+    return png ? nativeImage.createFromBuffer(base64Bytes(png)) : nativeImage.createEmpty()
   }
 
   importCertificate() {

@@ -36,7 +36,7 @@ Layer 2 (section 7) followed, in the order planned:
 | `stream`, `stream/promises`, `string_decoder` | `src/node/stream.js`, `stream-promises.js`, `string-decoder.js` | readable-stream 4 (imported as `readable-stream/lib/stream.js`, so the default export is the legacy `Stream` constructor) and the `string_decoder` package. Their `require('events')` / `require('buffer')` resolve to tauri-electron's through the aliases; `require('process/')` stays the npm `process` shim. `stream/promises` comes from `Stream.promises`, not a second entry into the package. Webpack gets a CommonJS wrapper (`bundler/stream.cjs`) so `require('stream')` is the constructor itself; Vite builds give CommonJS dependencies the namespace (`require('stream').Readable` works, calling `require('stream')` itself does not). |
 | `os` | `src/node/os.js`, `crates/…/src/node_os.rs` | Feature `node-os` (`sysinfo` with only `system` and `network`). Bridge only, no command: `os` is synchronous in Node. Static facts are fetched once and cached. `uname` / `getpwuid_r` on Unix; CPU `times` from `/proc/stat` on Linux, zeros elsewhere. |
 | `child_process` | `src/node/child-process.js`, `crates/…/src/node_child_process.rs` | Feature `node-child-process`, permission set `electron:node-child-process`. `spawnSync` over the bridge (stdin in the body, a framed answer with both outputs); after a `timeout` / `maxBuffer` kill it returns what was read instead of waiting for pipes a grandchild holds, as Node does. `spawn` over `child_spawn` + a Channel; stdin writes are queued to a writer thread so commands never block; exit is polled every 10 ms so `kill()` can reach the child. Error shapes (`Command failed: …`, `spawn x ENOENT`, `ETIMEDOUT`) checked against Node. Errors common to the Rust modules moved to `node_common.rs`. |
-| `crypto` | `src/node/crypto.js` | @noble/hashes 2 (no BigInt literals, so the `safari13` target builds). Hash and Hmac are Transform streams too. `test/stream-crypto.test.js` compares every hash, HMAC, PBKDF2, HKDF and scrypt with `node:crypto`. Ciphers, signatures, key pairs, DH: `unimplemented`. |
+| `crypto` | `src/node/crypto.js` | @noble/hashes 2. Hash and Hmac are Transform streams too. `test/stream-crypto.test.js` compares every hash, HMAC, PBKDF2, HKDF and scrypt with `node:crypto`. Ciphers (`crypto-cipher.js`, @noble/ciphers), keys (`crypto-keys.js`, `crypto-asn1.js`), signatures and RSA (`crypto-sign.js`, `crypto-rsa.js`, BigInt), key generation, ECDH and DH (`crypto-keygen.js`, `crypto-dh.js`, @noble/curves), compared with `node:crypto` in both directions by `test/wave-d-crypto.test.js`. BigInt literals: the build target is `safari14`. |
 | `http`, `https` | `src/node/http-client.js`, `http.js`, `https.js` | Client only, on plugin-http with `maxRedirections: 0` (Node does not follow redirects). `IncomingMessage` is a Readable. reqwest's error text is mapped to `ECONNREFUSED` / `ENOTFOUND` / `ETIMEDOUT`. Servers came with layer 4. |
 
 Measured after layer 2 (same machine): 127 unit tests and 7 Rust tests
@@ -750,7 +750,8 @@ assume POSIX joins; re-test them after any change to `path`.
   `bundler/` (`process.cjs`, `events.cjs`). New shims need the same treatment
   where `require('x')` must return the object itself rather than a namespace.
 - Keep `aliasPath: false` working (it turns `path` back into a stub).
-- Production builds target `safari13` on macOS / Linux and `chrome105` on
+- Production builds target `safari14` on macOS / Linux (the first WebKit
+  with BigInt, which `crypto`'s keys and signatures need) and `chrome105` on
   Windows. Polyfill packages that ship newer syntax will be transpiled, but
   ones relying on newer runtime APIs will fail at run time.
 

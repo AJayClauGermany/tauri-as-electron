@@ -10,7 +10,7 @@ halves install straight from this GitHub repository.
 | `main.js` with `require('electron')` or `import … from 'electron'` | The same file, run by Tauri in a hidden window |
 | a preload script, renderer pages with `<script src>` | The same files, bundled by Vite (or [webpack / rspack](#webpack-and-rspack), if that is what the project uses) and loaded into Tauri windows |
 | `electron-builder` / Forge config | `src-tauri/tauri.conf.json` + `cargo`, via `tauri build` |
-| Node.js in the main process | `fs`, `os`, `child_process` (backed by Rust), `Buffer`, `util`, `events`, `stream`, `crypto` (hashes, random values), the `http` / `https` client, `zlib`, `assert`, `timers`, `readline`, `vm` (iframe realms), `worker_threads` (Web Workers with the Node layer) and most smaller built-ins work; sockets (`net`, `tls`, `dns`) and native modules do not yet (except `keytar`, `better-sqlite3` / `sqlite3` and `node-pty`, re-implemented in Rust). See [Node.js code](#4-nodejs-code) |
+| Node.js in the main process | `fs`, `os`, `child_process` (backed by Rust), `Buffer`, `util`, `events`, `stream`, `crypto` (hashes, ciphers, keys, signatures), `process` (events, stdout, kill), `fetch` without CORS, the `http` / `https` client, `zlib` (with Brotli), `assert`, `timers`, `readline`, `vm` (iframe realms), `worker_threads` (Web Workers with the Node layer) sockets (`net`, `tls`, `dgram`, `dns`) and most smaller built-ins work; native modules do not (except `keytar`, `better-sqlite3` / `sqlite3` and `node-pty`, re-implemented in Rust, and `ws`, in JavaScript). See [Node.js code](#4-nodejs-code) |
 
 Requirements: Node 20+, Rust, and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
@@ -226,7 +226,13 @@ The scaffolder only writes files; if you prefer to see each one (Vite):
   `ipcMain.handle/on`, `webContents.send`, `event.reply`, `event.sender`,
   `MessagePort`s, `sendSync` + `event.returnValue`.
 - `process.platform`, `process.argv`, `process.env`, `process.versions`
-  (no `electron` key: use it to detect which runtime you are on).
+  (no `electron` key: use it to detect which runtime you are on),
+  `process.on('uncaughtException' / 'unhandledRejection' / 'exit')`,
+  `process.stdout.write`, `process.kill`, `process.memoryUsage()` and the
+  rest of what main-process code uses of [`process`](#process).
+- `fetch()` in the main process reaches any server, as Node's does (no
+  CORS), and so do axios, node-fetch, ky and other HTTP libraries
+  ([details](#http-requests-from-the-main-process)).
 - Menus, dialogs, tray, notifications, clipboard, shell, globalShortcut,
   screen, nativeTheme, net, protocol, autoUpdater (opt-in), single instance
   (opt-in). [API-COVERAGE.md](API-COVERAGE.md) has the full list with the
@@ -246,7 +252,9 @@ The scaffolder only writes files; if you prefer to see each one (Vite):
 | `autoUpdater` | Add `"updater"` to the features of `tauri-plugin-electron` in `src-tauri/Cargo.toml` and configure `plugins.updater` (endpoints, public key) in `tauri.conf.json`. |
 | `app.requestSingleInstanceLock()` | Opt in: `features = ["single-instance"]` on `tauri-plugin-electron`. The lock is taken at startup, so a second launch exits before its main process runs. |
 | `webContents.openDevTools()` | Debug builds only. For release builds, add the `devtools` feature (uses private APIs on macOS). |
-| `webContents.on('before-input-event')` + `preventDefault()` | Reported after the page saw the key; block keys with a `keydown` listener in the page. |
+| `webContents.on('before-input-event')` + `preventDefault()` | Works in the app's pages (and pages of trusted origins): the page waits for the main process's answer, one synchronous round trip per key while a listener is registered. Remove the listener when you do not need it. |
+| `webContents.on('did-fail-load')` | Emitted for main-frame loads that fail (unknown host, refused connection, missing file, untrusted certificate) on Linux and Windows, and `loadURL()` rejects; the webview then shows its own error page, so load your offline page from the handler as you do in Electron. Not on macOS. |
+| `win.setOpacity()`, `vibrancy`, `backgroundMaterial` | `setOpacity` applies on Windows (Electron has none on Linux; macOS not yet). `vibrancy` / `setVibrancy` (macOS) and `backgroundMaterial` (Windows 11) map to Tauri's window effects. |
 | Renderer calls to privileged Tauri APIs | Renderers only get IPC permissions (like context-isolated, sandboxed Electron renderers). Route through the main process, or add a capability file in `src-tauri/capabilities/`. |
 | `utilityProcess.fork()`, `child_process.fork()` | Run in a real Node.js: in development the one on `PATH`; for a release, bundle one as a sidecar (`npx github:AJayClauGermany/tauri-as-electron --node-sidecar`). Entry modules with static paths are found and bundled for Node; list others with the plugin's `fork` option. See [Node.js code](#utilityprocessfork-and-child_processfork). |
 | `fs`, `os`, `child_process` in a renderer (`nodeIntegration: true`, `sandbox: false`) | Work, as in Electron, in windows created with those options, when the bundler plugin loads the Node layer in renderer pages: option `rendererNode` (default `'auto'` detects the options in your sources; set `true` if it misses them, e.g. options built at runtime). Sandboxed windows (the default) get a `NotImplementedError`: expose what the page needs with `ipcMain.handle`. |
@@ -281,19 +289,20 @@ Node.js is shipped (unless the app bundles one for `utilityProcess.fork` /
 | `os` | Rust, behind `node-os` (main process only). |
 | `child_process` | Rust, behind `node-child-process` (main process only). `fork()` runs a real Node.js (a sidecar the app bundles; see [below](#utilityprocessfork-and-child_processfork)). |
 | `util`, `util/types`, `events`, `stream`, `stream/promises`, `string_decoder` | Pure JavaScript (`util` in-house; `stream` is readable-stream, Node's own streams). |
-| `crypto` | Hashes, HMAC, PBKDF2, HKDF, scrypt (@noble/hashes), random values and `webcrypto` / `subtle` (Web Crypto). No ciphers, signatures or key pairs yet. |
+| `crypto` | Pure JavaScript, synchronous like Node's: hashes, HMAC, KDFs, random values, ciphers (AES in the usual modes, ChaCha20-Poly1305), `KeyObject`s (RSA, EC, Ed25519 / X25519, …; PEM, DER, JWK), signatures, RSA encryption, key generation, ECDH and Diffie-Hellman; `webcrypto` / `subtle` is the webview's Web Crypto. See [below](#util-stream-crypto-http). |
 | `http`, `https` | The client (`request`, `get`) over tauri-plugin-http; servers (`createServer`) over `net` / `tls`, see [Sockets](#sockets-net-tls-dgram-dns-http-servers). |
 | `net`, `dgram`, `dns`, `dns/promises` | Rust, behind `node-net` (main process only): TCP and IPC sockets and servers, UDP, name lookup and DNS queries. |
 | `tls` | Rust (rustls), behind `node-tls` (main process only). |
 | `assert`, `assert/strict`, `querystring`, `punycode`, `timers`, `timers/promises`, `perf_hooks`, `stream/web`, `stream/consumers`, `constants`, `console`, `diagnostics_channel` | Pure JavaScript (`punycode` npm package for `punycode`). |
-| `zlib` | gzip, deflate and raw deflate (fflate): sync, callback and stream forms, interoperable with real Node. No Brotli. |
+| `zlib` | gzip, deflate and raw deflate (fflate): sync, callback and stream forms, interoperable with real Node. Brotli in Rust (needs no feature; its streams produce their output when the input ends). |
 | `readline`, `readline/promises` | Lines from any stream, `question()`, async iteration; no terminal. |
 | `module` | `createRequire`, `builtinModules`, `isBuiltin`; code is bundled, so there is no file loader. |
 | `async_hooks` | `AsyncLocalStorage` keeps its store for the synchronous part of `run()` only (lost after an `await`); `AsyncResource`; hooks never fire. |
 | `tty`, `domain` | `isatty()` is false; `domain` catches synchronous errors only. |
 | `worker_threads` | Web Workers of the window, with the Node layer; the bundler plugins bundle the worker scripts (see [Worker threads](#worker-threads)). |
 | `vm` | Hidden iframes as contexts (main process and windows); `timeout` is ignored. Needs `'unsafe-eval'` if you set a CSP. |
-| `http2`, `v8`, `wasi`, `cluster`, `repl`, `inspector` | Not yet: they load, and throw `NotImplementedError` when used. |
+| `v8`, `cluster`, `inspector` | Small versions for code that probes them: heap statistics, `v8.serialize` (its own format), `cluster.isPrimary`; `cluster.fork()` and inspector sessions throw. |
+| `http2`, `wasi`, `repl` | Not yet: they load, and throw `NotImplementedError` when used. |
 
 On the main page the globals are Node's too: `Buffer`, `global`,
 `setImmediate` / `clearImmediate`, and `setTimeout` / `setInterval`
@@ -481,8 +490,16 @@ elsewhere), `totalmem`, `freemem`, `uptime`, `loadavg`, `networkInterfaces`,
   way (`EventEmitter.call(this)` with `util.inherits`).
 - `stream` is Node's own implementation (readable-stream). Its streams
   carry tauri-electron's `Buffer` and `EventEmitter`.
-- `crypto`: no `createCipheriv`, `sign` / `verify`, key pairs or
-  Diffie-Hellman yet; use `crypto.subtle` meanwhile.
+- `crypto` is JavaScript (the webview's Web Crypto is asynchronous, Node's
+  API is not), checked against Node in both directions: what one side
+  encrypts, signs or exports, the other decrypts, verifies or imports. So
+  data your Electron build wrote (an `electron-store` file with an
+  `encryptionKey`, a JWT, an exported key) stays readable. It is slower than
+  OpenSSL (tens of MiB/s for AES) and not hardened against timing attacks;
+  synchronous RSA key generation takes from a tenth of a second (2048 bits)
+  to a few seconds (4096). `X509Certificate`, DSA, and ciphers beyond AES
+  and ChaCha20 (3DES, CCM, …) are missing: see
+  [API-COVERAGE.md](API-COVERAGE.md#commonjs-and-nodejs-built-ins).
 - `http` / `https`: the client side. Like Node, redirects are not followed;
   the request body is sent on `end()`. Connection errors carry a Node `code`,
   but plugin-http does not always say why a connection failed: a refused
@@ -590,12 +607,57 @@ as when a Node process restarts. Forks published under other names
 automatically: alias them to `tauri-electron/node-pty` & co. in your
 bundler config, if they keep the original's API.
 
+`ws` is aliased too, although it has no native code: bundlers pick its
+browser build in a webview, a stub that throws. tauri-electron's version
+speaks the WebSocket protocol over its `net` / `tls` sockets (the
+`node-net` and `node-tls` features), so `new WebSocket(url, { headers })`
+and `new WebSocketServer({ port })` work as in Node, without
+permessage-deflate. Without `node-net`, clients use the webview's own
+`WebSocket` (no custom headers) and servers are unavailable.
+
+### `process`
+
+`process` is an EventEmitter here too. `process.on('uncaughtException')`
+and `process.on('unhandledRejection')` receive the main page's uncaught
+errors and rejections from the first listener on; like in Node, a handled
+error is then not printed. `'exit'` is emitted by `process.exit()`,
+`app.exit()` and `app.quit()`.
+
+`process.stdout` and `process.stderr` write to the app's real standard
+output (with the `node-fs` feature; through the console otherwise), so logs
+of a packaged app can be read from a terminal as before. `process.kill`
+needs `node-child-process`. `process.memoryUsage().rss`, `cpuUsage()` and
+`app.getAppMetrics()` describe the app's own (Rust) process: the page's
+JavaScript heap lives in a process of the webview engine, so `heapUsed` is
+the webview's figure where it has one (WebView2) and 0 elsewhere.
+
+### HTTP requests from the main process
+
+Electron's main process is Node, where no same-origin policy exists. Here
+it is a page, so tauri-electron sends the main process's `fetch()` and
+`XMLHttpRequest` to http(s) servers through Rust (tauri-plugin-http, the
+`net` feature) instead of the webview: no CORS, no preflight, no
+`Access-Control-Allow-Origin` needed. That covers `fetch`, and the libraries
+that pick their browser transport inside a bundle: axios (`XMLHttpRequest`),
+node-fetch, ky, ofetch. `http.request` / `https.get` and `net.fetch` went
+through Rust already.
+
+- Requests for the app's own files, custom schemes, `data:` / `blob:` URLs
+  and synchronous `XMLHttpRequest`s stay with the webview.
+- No cookies are kept between requests, and headers the fetch spec forbids
+  (`Cookie`, `Origin`, `Referer`, …) are dropped unless you enable
+  plugin-http's `unsafe-headers` feature in your `src-tauri/Cargo.toml`.
+- Renderer windows keep the webview's `fetch`, with CORS, as in Electron.
+- WebSocket clients and servers: the `ws` package is aliased to
+  tauri-electron's implementation on `net` / `tls` (see
+  [API-COVERAGE.md](API-COVERAGE.md#commonjs-and-nodejs-built-ins)).
+
 ### Everything else
 
-- `require('v8')` / `import cluster from 'cluster'` & co. do
+- `require('http2')` / `import repl from 'repl'` & co. do
   not fail the build and do not throw by themselves; every member throws a
   `NotImplementedError` (reason `unsupported`) naming the replacement when
-  it is called (`v8.serialize is not supported on Tauri …`). Use the
+  it is called (`http2.connect is not supported on Tauri …`). Use the
   error messages as a to-do list.
 - Replacements: `@tauri-apps/plugin-http` or `net.fetch` (HTTP), Web
   Workers, or a Rust command in `src-tauri/src/lib.rs` invoked with

@@ -7,6 +7,7 @@
  * bundler plugins give `__dirname` are POSIX, and BrowserWindow#loadFile
  * relies on that.
  */
+import { matchesGlob as globMatches } from '../internal/glob.js'
 
 export const sep = '\\'
 export const delimiter = ';'
@@ -217,6 +218,13 @@ export function toNamespacedPath(p) {
   return p
 }
 
+/** Node's `path.win32.matchesGlob(path, pattern)`: `\\` separates the path's segments too. */
+export function matchesGlob(path, pattern) {
+  assertPath(path)
+  if (typeof pattern !== 'string') throw new TypeError(`The "pattern" argument must be of type string. Received ${pattern === null ? 'null' : typeof pattern}`)
+  return globMatches(path, pattern, { windows: true, nocase: ['darwin', 'win32'].includes(globalThis.process?.platform) })
+}
+
 const win32 = {
   sep,
   delimiter,
@@ -231,6 +239,7 @@ const win32 = {
   parse,
   format,
   toNamespacedPath,
+  matchesGlob,
 }
 win32.win32 = win32
 
