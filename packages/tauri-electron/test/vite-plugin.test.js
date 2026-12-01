@@ -105,6 +105,8 @@ describe('page injection', () => {
       "import 'tauri-electron/node'",
       "import { installRequire } from 'tauri-electron/require'",
       'installRequire({ moduleGlobals: true })',
+      "import { applyAppVersions } from 'tauri-electron/process'",
+      'applyAppVersions({})',
     ])
     // fs maps /<top-level entry>/… to the project folder in dev.
     expect(app.root).toBe(process.cwd())
@@ -127,7 +129,7 @@ describe('page injection', () => {
     // The main page still gets fs & co. and the Buffer global, without require().
     const main = p.transformIndexHtml.handler(html, { filename: `${process.cwd()}/electron-main.html` }).tags
     expect(main.map((t) => t.attrs.src)).toEqual(['virtual:tauri-electron/main'])
-    expect(mainEntry(p).lines).toEqual(["import 'tauri-electron/node'"])
+    expect(mainEntry(p).lines).toEqual(["import 'tauri-electron/node'", "import { applyAppVersions } from 'tauri-electron/process'", 'applyAppVersions({})'])
   })
 })
 

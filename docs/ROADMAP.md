@@ -434,15 +434,20 @@ fiddles that depend on the item.
   opens `electron-main`'s devtools at start-up (`open_devtools`), `-brk`
   adds a `debugger` statement before the main script; document it in
   MIGRATING.*
-- [ ] **E11. `process.versions` in preloads.** Tutorial part 3, Forge's and
+- [x] **E11. `process.versions` in preloads.** Tutorial part 3, Forge's and
   electron-vite's starter pages print `process.versions.chrome / node /
-  electron`, and all three are `undefined` in a sandboxed preload. Leaving out
-  `electron` is deliberate (it is how apps detect the runtime). Decide whether
-  `chrome` / `node` / `electron` get values (the webview engine's version, the
-  Node API level the shims follow, the `electron` version in `package.json`).
-  The cost is that `process.versions.electron` would then no longer tell the
-  runtimes apart. *Docs: tutorial-preload, quick-start.* Effort S (decision
-  first).
+  electron`, and all three were `undefined` in a sandboxed preload.
+  *Docs: tutorial-preload, quick-start.* Effort S.
+  *Done, on by default: `electron` is the version in the app's `package.json`
+  (installed or the range; else 45.0.0, the API tauri-electron follows), set
+  before the main script runs; `chrome` is the system webview's version
+  (`tauri::webview_version()`; Chromium's on Windows). `tauri` and `webview`
+  are added; `process.versions['tauri-electron']` (there from the start) is
+  how to tell the runtimes apart. The bundler plugins' `electronVersions:
+  false` leaves `electron` and `chrome` out. `node` stays tied to the Node
+  layer: in a sandboxed window the page shares the preload's world, and
+  libraries take `process.versions.node` to mean the Node built-ins are
+  there, so tutorial part 3 still prints "undefined" for Node.*
 - [ ] **E12. Files in and out of the window.** `webContents.startDrag` does
   nothing, and dropped `File` objects are empty (`webUtils.getPathForFile`
   works; `file.text()` and `FileReader` read nothing). *Docs:
@@ -552,5 +557,5 @@ or there is no Tauri equivalent:
 
 Everything [TARGET-APPS.md](TARGET-APPS.md) lists as ✅, Node layers 1–4
 ([NODE-COMPAT-PLAN.md](NODE-COMPAT-PLAN.md)), waves A, B, C and D above
-(C7 in part), and E1–E5. Of the 118 Electron APIs that at least 10 of the 30 apps use,
+(C7 in part), and E1–E5 and E11. Of the 118 Electron APIs that at least 10 of the 30 apps use,
 106 worked before wave C.

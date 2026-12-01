@@ -1199,6 +1199,8 @@ export class BrowserWindow extends EventEmitter {
       node,
       zoomFactor: this.webContents._zoomFactor,
       titleBarOverlay: this._titleBarOverlayConfig(),
+      // process.versions in the page: electron / chrome as the main process has them, and the runtime's.
+      versions: Object.fromEntries(['electron', 'chrome', 'tauri', 'webview'].filter((k) => globalThis.process?.versions?.[k]).map((k) => [k, globalThis.process.versions[k]])),
       // The page may use <webview> (./views.js, ../renderer/webview-tag.js).
       webviewTag: Boolean(prefs.webviewTag),
     }

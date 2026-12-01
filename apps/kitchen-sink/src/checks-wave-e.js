@@ -39,6 +39,19 @@ async function withWindow(page, options, fn) {
 
 export const waveEChecks = [
   {
+    id: 'process.versions.electron / chrome (main process and a page)',
+    run: () =>
+      withWindow('child.html', { webPreferences: { preload: path.join(dirname, 'preload.mjs'), sandbox: false } }, async (win) => {
+        const main = process.versions
+        assert(/^\d+\.\d+\.\d+/.test(main.electron ?? ''), `main electron: ${main.electron}`)
+        assert(main.chrome, 'main: no chrome version')
+        const page = await win.webContents.executeJavaScript('({ electron: process.versions.electron, chrome: process.versions.chrome })').catch(() => null)
+        // On Electron the page world has no `process` (context isolation); here it does.
+        if (page) assert(page.electron === main.electron && page.chrome === main.chrome, `page: ${JSON.stringify(page)}`)
+        return `electron ${main.electron}, chrome ${main.chrome}${main.tauri ? `, tauri ${main.tauri}` : ''}`
+      }),
+  },
+  {
     id: 'app.getPath before ready (top of the main script)',
     run: () => {
       assert(!(earlyUserData instanceof Error), `threw: ${earlyUserData?.message}`)

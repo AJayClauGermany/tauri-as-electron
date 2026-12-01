@@ -51,7 +51,7 @@ import { waveDNodeChecks } from './checks-wave-d-node.js'
 import { waveDCryptoChecks } from './checks-wave-d-crypto.js'
 import { waveDWsChecks } from './checks-wave-d-ws.js'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 
 const dirname = import.meta.dirname
 

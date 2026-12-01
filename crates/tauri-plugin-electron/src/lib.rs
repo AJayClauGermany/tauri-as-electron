@@ -913,6 +913,10 @@ struct ProcessInfo {
     features: Vec<&'static str>,
     /// Origins whose pages get the preload and IPC (see `trusted_origins.rs`).
     trusted_origins: Vec<Value>,
+    /// Tauri's version and the system webview's (WebView2, WebKitGTK, WKWebView),
+    /// for `process.versions`.
+    tauri_version: &'static str,
+    webview_version: Option<String>,
 }
 
 #[tauri::command]
@@ -940,6 +944,8 @@ fn process_info<R: Runtime>(app: AppHandle<R>) -> ProcessInfo {
             .resource_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        tauri_version: tauri::VERSION,
+        webview_version: tauri::webview_version().ok(),
     }
 }
 

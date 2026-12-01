@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 const dirname = import.meta.dirname
 const NOT_INSTALLED = (name) => `${name} is not installed in the kitchen sink`
 

@@ -5,7 +5,7 @@
 import { BrowserWindow, dialog, protocol } from 'electron'
 import path from 'node:path'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 const dirname = import.meta.dirname
 
 function assert(condition, message) {

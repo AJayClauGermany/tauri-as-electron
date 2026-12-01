@@ -240,6 +240,8 @@ class TauriElectronPlugin {
    * @param {boolean} [options.require=true] Install a global `require()` for CommonJS Electron code.
    * @param {boolean} [options.forwardMainConsole=true] Print the main window's console in the dev-server terminal.
    * @param {boolean} [options.forgeGlobals=true] Define Forge's `<NAME>_WEBPACK_ENTRY` globals for `pages`.
+   * @param {boolean} [options.electronVersions=true] Give `process.versions` `electron` (the version the app targets) and
+   *   `chrome` (the webview engine's version); `false` leaves them out.
    * @param {false|string[]} [options.resources] App files `fs` can read in a build (see the Vite plugin).
    * @param {false|string[]} [options.schemes] Extra custom schemes for src-tauri/electron-schemes.json (see the Vite plugin).
    * @param {false|string[]} [options.sessionPreloads] Library preloads registered at runtime (see the Vite plugin).
@@ -365,7 +367,7 @@ class TauriElectronPlugin {
 
     // --- renderer pages from `pages` (Electron Forge entry points) ---------------------------
     // Where the app's own files are, for fs (read by bundler/main-node.js), and the fork entries.
-    const appConfig = appFilesConfig(context, { dev, sessionPreloads: libraryPreloads })
+    const appConfig = appFilesConfig(context, { dev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions })
     if (forkManifest) appConfig.fork = forkManifest
     // --- the renderer script for pages of trusted origins (bundler/trusted.cjs) ------------------
     if (wantsTrustedRenderer(context, options.trustedOrigins)) {

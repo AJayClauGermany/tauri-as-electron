@@ -168,7 +168,7 @@ const SYSTEM_ROOTS = new Set([
  * path such as `/src/data.json` (from the rewritten `__dirname`) an app
  * file, and in development the project folder itself.
  */
-function appFilesConfig(root, { dev, sessionPreloads = [] }) {
+function appFilesConfig(root, { dev, sessionPreloads = [], electronVersions = true }) {
   let entries = []
   try {
     entries = fs.readdirSync(root).filter((name) => !name.startsWith('.') && name !== 'src-tauri' && !SYSTEM_ROOTS.has(name))
@@ -176,8 +176,13 @@ function appFilesConfig(root, { dev, sessionPreloads = [] }) {
     /* no project folder: nothing is app-relative */
   }
   const config = { root: dev ? root : null, entries }
-  const electron = electronMajor(root)
-  if (electron !== null) config.electron = electron
+  const electron = electronVersion(root)
+  if (electron !== null) {
+    config.electron = electron.major
+    config.electronVersion = electron.version
+  }
+  // process.versions.electron / chrome (see src/process.js); `electronVersions: false` leaves them out.
+  if (electronVersions === false) config.electronVersions = false
   // Which session preloads the renderers run (session.setPreloads does not warn about them).
   if (sessionPreloads.length) config.sessionPreloads = sessionPreloads.map((p) => p.name)
   return config
@@ -246,23 +251,32 @@ function sessionPreloads(root, option) {
  * (`"^28.1.0"` → 28), or null. APIs that changed shape between Electron
  * versions follow it: clipboard reads are synchronous before 45.
  */
-function electronMajor(root) {
+/**
+ * The Electron version the app is written against: the installed `electron`, else its range
+ * in package.json (`^45.2.0` → 45.2.0, `45` → 45.0.0). `{ major, version }` or null.
+ */
+function electronVersion(root) {
   // The installed version, when there is one: a range such as `>=44 <46` does not say.
   try {
     const installed = JSON.parse(fs.readFileSync(require.resolve('electron/package.json', { paths: [root] }), 'utf8'))
-    const major = /^(\d+)\./.exec(installed.version ?? '')
-    if (major) return Number(major[1])
+    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(installed.version ?? '')
+    if (match) return { major: Number(match[1]), version: match[0] }
   } catch {
     /* not installed: read the range */
   }
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
     const range = pkg.devDependencies?.electron ?? pkg.dependencies?.electron ?? pkg.optionalDependencies?.electron
-    const match = typeof range === 'string' ? /(\d+)/.exec(range.replace(/^npm:electron@/, '')) : null
-    return match ? Number(match[1]) : null
+    const match = typeof range === 'string' ? /(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(range.replace(/^npm:electron@/, '')) : null
+    return match ? { major: Number(match[1]), version: `${match[1]}.${match[2] ?? 0}.${match[3] ?? 0}` } : null
   } catch {
     return null
   }
+}
+
+/** The Electron major version the app is written against, or null (see electronVersion). */
+function electronMajor(root) {
+  return electronVersion(root)?.major ?? null
 }
 
 // --- Node built-ins in renderer pages -------------------------------------------------------

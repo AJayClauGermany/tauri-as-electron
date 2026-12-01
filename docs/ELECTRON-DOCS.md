@@ -37,7 +37,7 @@ a system webview.
 
 | Fiddle | | Notes |
 | --- | --- | --- |
-| `quick-start`, `tutorial-preload` | 🟡 | The page shows "undefined" for the Chrome, Node and Electron versions: `process.versions` has no `chrome`, `node` or `electron` keys in a sandboxed preload ([E11](ROADMAP.md#wave-e-electrons-own-docs)). |
+| `quick-start`, `tutorial-preload` | 🟡 | The Electron and Chrome versions show: Electron's from `package.json`, the system webview's as Chrome's. Node's shows "undefined" in a sandboxed preload ([E11](ROADMAP.md#wave-e-electrons-own-docs)). |
 | `tutorial-first-app` | ✅ | Links a `renderer.js` that does not exist. Electron logs a 404; the bundler plugin now leaves such tags alone instead of failing the build. |
 | `ipc/pattern-1`, `pattern-2`, `pattern-3` | ✅ | |
 | `features/dark-mode` | ✅ | `nativeTheme.themeSource` changes the page's `prefers-color-scheme`. |
@@ -97,6 +97,10 @@ in wave E. Most of them affected every app that follows the tutorial.
   build was needed.
 - **`app.getPath()` before `ready`.** It threw. electron-store calls it in its
   constructor, which usually runs at the top of the main script.
+- **`process.versions.electron` and `chrome`** are there (they were left out
+  so apps could detect the runtime; `process.versions['tauri-electron']` does
+  that now). The tutorial, Forge's and electron-vite's starter pages printed
+  "undefined".
 - **`app.requestSingleInstanceLock()` at the top of the main script** warned
   that the `single-instance` feature was off even when it was on.
 - **`setProgressBar(value, { mode })`**: `error` and `paused` are now applied
@@ -111,10 +115,13 @@ in wave E. Most of them affected every app that follows the tutorial.
 These are by design, or need more than a quick fix. Each one is tracked in
 the roadmap.
 
-- **No `process.versions.electron`.** It is left out on purpose so apps can
-  tell Electron and Tauri apart, and `chrome` and `node` are missing in
-  sandboxed preloads. Tutorial part 3's demo prints "undefined"
-  ([E11](ROADMAP.md#wave-e-electrons-own-docs)).
+- **`process.versions`.** `electron` is the version the app's
+  `package.json` names, and `chrome` is the system webview's version
+  (Chromium's on Windows, WebKit's on Linux and macOS). Tell the runtimes
+  apart with `process.versions['tauri-electron']` (or `.tauri`). `node` stays
+  out of sandboxed preloads, so tutorial part 3 still prints "undefined" for
+  Node ([E11](ROADMAP.md#wave-e-electrons-own-docs)). The bundler plugins'
+  `electronVersions: false` leaves `electron` and `chrome` out.
 - **One world per page.** `contextIsolation` is not a separate JavaScript
   world, so the page can reach what the preload can. Every preload runs in
   every window: `webPreferences.preload` does not select a preload per window

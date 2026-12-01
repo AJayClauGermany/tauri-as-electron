@@ -237,3 +237,44 @@ describe('executeJavaScript on a page whose CSP forbids eval', () => {
     }
   })
 })
+
+describe('process.versions', () => {
+  it('has electron (the version the app targets) and chrome (the webview engine), plus tauri; or not, with electronVersions: false', async () => {
+    vi.resetModules()
+    const { applyAppVersions, applyProcessInfo, ELECTRON_API_VERSION, processShim } = await import('../src/process.js')
+    const saved = globalThis.process
+    globalThis.process = processShim
+    try {
+      applyAppVersions({ electronVersion: '44.1.2' })
+      applyProcessInfo({ tauriVersion: '2.12.5', webviewVersion: '2.52.6' })
+      expect(processShim.versions).toMatchObject({ electron: '44.1.2', chrome: '2.52.6', tauri: '2.12.5', webview: '2.52.6' })
+      applyAppVersions({})
+      expect(processShim.versions.electron).toBe(ELECTRON_API_VERSION)
+      // A renderer gets what the main process has, through its window config.
+      applyProcessInfo({ versions: { electron: '44.1.2', chrome: '131.0.2903.70' } })
+      expect(processShim.versions.chrome).toBe('131.0.2903.70')
+
+      vi.resetModules()
+      const fresh = await import('../src/process.js')
+      globalThis.process = fresh.processShim
+      fresh.applyAppVersions({ electronVersions: false })
+      fresh.applyProcessInfo({ tauriVersion: '2.12.5', webviewVersion: '2.52.6' })
+      expect('electron' in fresh.processShim.versions).toBe(false)
+      expect('chrome' in fresh.processShim.versions).toBe(false)
+      expect(fresh.processShim.versions.tauri).toBe('2.12.5')
+    } finally {
+      globalThis.process = saved
+    }
+  })
+
+  it('reads the Electron version from the installed package or the range in package.json', async () => {
+    const fs = await import('node:fs')
+    const os = await import('node:os')
+    const path = await import('node:path')
+    const { appFilesConfig } = await import('../bundler/shared.cjs')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'versions-'))
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { electron: '^45.2' } }))
+    expect(appFilesConfig(dir, { dev: false })).toMatchObject({ electron: 45, electronVersion: '45.2.0' })
+    expect(appFilesConfig(dir, { dev: false, electronVersions: false }).electronVersions).toBe(false)
+  })
+})

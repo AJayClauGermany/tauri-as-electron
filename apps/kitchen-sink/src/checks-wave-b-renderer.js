@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 
 /** @electron/remote/main: tauri-electron's shim on Tauri; the npm package on Electron (install it to run these there). */
 const loadRemoteMain = () => import('@electron/remote/main').then((m) => m.default ?? m)

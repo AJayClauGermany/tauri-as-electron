@@ -8,7 +8,7 @@ import https from 'node:https'
 import { once } from 'node:events'
 import { CERT, KEY } from './fixtures/tls-test-cert.js'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 
 function assert(condition, message) {
   if (!condition) throw new Error(`Assertion failed: ${message}`)

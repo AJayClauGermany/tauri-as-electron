@@ -102,7 +102,7 @@ export const moduleChecks = [
       return autoUpdater.getFeedURL() || '(empty)'
     } catch (error) {
       // Electron's autoUpdater has no Linux implementation.
-      if (process.platform === 'linux' && process.versions.electron) return `not on Linux: ${error.message}`
+      if (process.platform === 'linux' && !process.versions['tauri-electron']) return `not on Linux: ${error.message}`
       throw error
     }
   } },

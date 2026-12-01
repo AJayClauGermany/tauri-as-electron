@@ -4,8 +4,11 @@
 // __TAURI_ELECTRON_APP__ is defined by the plugin (DefinePlugin).
 import '../src/node/index.js'
 import { installWorkerRegistry } from './worker-registry.js'
+import { applyAppVersions } from '../src/process.js'
 
 installWorkerRegistry()
 
 // eslint-disable-next-line no-undef
 globalThis.__TAURI_ELECTRON_APP__ = typeof __TAURI_ELECTRON_APP__ === 'undefined' ? null : __TAURI_ELECTRON_APP__
+// process.versions.electron before the main script runs.
+applyAppVersions(globalThis.__TAURI_ELECTRON_APP__)

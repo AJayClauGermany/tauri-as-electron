@@ -47,7 +47,9 @@ The plugin:
 Options: `preload` (string or array), `mainHtml` (default
 `electron-main.html`), `aliasPath` (default `true`), `require` (default
 `true`), `moduleScripts` (default `true`), `commonjs` (default `true`: the
-dev-time `require()` rewrite), `forwardMainConsole` (default
+dev-time `require()` rewrite), `electronVersions` (default `true`:
+`process.versions.electron` from `package.json` and the webview's version as
+`chrome`; `false` leaves them out), `forwardMainConsole` (default
 `true`), `forge` (Electron Forge's Vite plugin: `{ renderers: { main_window: '' } }`,
 each renderer name and its page's folder; defines `MAIN_WINDOW_VITE_DEV_SERVER_URL`
 / `MAIN_WINDOW_VITE_NAME`), `trustedOrigins` (default `'auto'`: when `src-tauri/tauri.conf.json`

@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Writable } from 'node:stream'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 const dirname = import.meta.dirname
 
 // zlib.brotliCompressSync('kitchen sink brotli '.repeat(4)) from Node.

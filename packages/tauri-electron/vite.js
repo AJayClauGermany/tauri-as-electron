@@ -339,6 +339,9 @@ function virtualSrc(id, isDev) {
  * @param {{ renderers: Record<string, string> | string[] }} [options.forge] Electron Forge's Vite plugin: its renderer
  *   names and their page folders (`''` for the project root). Defines `<NAME>_VITE_DEV_SERVER_URL` /
  *   `<NAME>_VITE_NAME` and makes `loadFile(path.join(__dirname, '../renderer/<name>/index.html'))` work.
+ * @param {boolean} [options.electronVersions=true] Give `process.versions` the `electron` version the
+ *   app targets and the webview engine's as `chrome`, as Electron code and tutorials expect;
+ *   `false` leaves them out (`process.versions.tauri` is there either way).
  * @param {boolean} [options.commonjs=true] In dev, turn static `require()`s of project files and packages
  *   into imports, and files assigning `module.exports` into ES modules (a build bundles them anyway).
  * @param {boolean} [options.moduleScripts=true] Give classic `<script src>` tags `type="module"`.
@@ -590,19 +593,21 @@ export default function tauriElectron(options = {}) {
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
         lines.push(`import 'tauri-electron/node'`)
         if (withRequire) lines.push(`import { installRequire } from 'tauri-electron/require'`, `installRequire({ moduleGlobals: true })`)
-        const config = appFilesConfig(root, { dev: isDev, sessionPreloads: libraryPreloads })
+        const config = appFilesConfig(root, { dev: isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions })
         const fork = forkShared.forkManifest(forkPlan, { dev: isDev, outDir: forkDir })
         if (fork) config.fork = fork
         // Where the main process fetches the trusted-origins renderer script.
         if (withTrusted) config.trustedRenderer = TRUSTED_URL
         // Electron Forge's Vite renderers: loadFile('<…>/renderer/<name>/index.html') finds their pages.
         if (options.forge?.renderers) config.forgeRenderers = forgeRenderers(options.forge)
+        // process.versions.electron before the main script runs.
+        lines.push(`import { applyAppVersions } from 'tauri-electron/process'`, `applyAppVersions(${JSON.stringify({ electronVersion: config.electronVersion, electronVersions: config.electronVersions })})`)
         lines.push(`globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(config)}`)
       }
       if (name === VIRTUAL.rendererNode) {
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
         lines.push(`import { hasNode } from 'tauri-electron/renderer-node'`)
-        lines.push(`if (hasNode && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev : isDev, sessionPreloads: libraryPreloads }))}`)
+        lines.push(`if (hasNode && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev : isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions }))}`)
       }
       if (name === VIRTUAL.renderer || name === VIRTUAL.trusted) {
         // The trusted-origins script starts like a renderer page, with its own preloads.

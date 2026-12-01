@@ -269,7 +269,11 @@ The scaffolder only writes files; if you prefer to see each one (Vite):
   `ipcMain.handle/on`, `webContents.send`, `event.reply`, `event.sender`,
   `MessagePort`s, `sendSync` + `event.returnValue`.
 - `process.platform`, `process.argv`, `process.env`, `process.versions`
-  (no `electron` key: use it to detect which runtime you are on),
+  (`electron` is the version in your `package.json`, `chrome` the system
+  webview's version, so code and tutorials that print or check them keep
+  working; `process.versions['tauri-electron']` and `.tauri` tell you that
+  you run on Tauri; the bundler plugins' `electronVersions: false` leaves
+  `electron` and `chrome` out),
   `process.on('uncaughtException' / 'unhandledRejection' / 'exit')`,
   `process.stdout.write`, `process.kill`, `process.memoryUsage()` and the
   rest of what main-process code uses of [`process`](#process).
