@@ -18,7 +18,13 @@ Requirements: Node 20+, Rust, and the
 Vite is the default bundler. Projects that already build with **webpack**
 (Electron Forge's webpack template, electron-react-boilerplate, hand-written
 configs) or **rspack** can keep it: see [Webpack and rspack](#webpack-and-rspack).
-The scaffolder below picks the bundler from your `package.json`.
+The scaffolder below picks the bundler from your `package.json`. It also
+recognizes the starters Electron's docs point to: the tutorial's plain
+`main.js` / `preload.js` / `index.html` app, Electron Forge's templates
+(`npm init electron-app`, including `--template=vite` and `vite-typescript`)
+and electron-vite (`npm create @quick-start/electron`). See
+[ELECTRON-DOCS.md](ELECTRON-DOCS.md) for how each of Electron's tutorials and
+official examples runs here.
 
 ## 1. Add Tauri to the project
 
@@ -63,6 +69,30 @@ the same git ref, `--local <checkout>` to use a local clone of this
 repository, `--force` to overwrite, and for `--into`, `--bundler
 vite|webpack|rspack` to override the detected bundler. Run it with `--help`
 for the list.
+
+### Electron Forge's Vite template and electron-vite
+
+In both, `package.json#main` is build output (`.vite/build/main.cjs`,
+`out/main/index.js`), so `--into` reads the sources from the project instead:
+
+- **Forge** (`@electron-forge/plugin-vite`): the `build` entries (`target:
+  'main'` and `'preload'`) and the `renderer` names in `forge.config.*`. The
+  generated `vite.config.mjs` passes the names to the plugin:
+  `tauriElectron({ preload: 'src/preload.ts', forge: { renderers: { main_window: '' } } })`.
+  This defines `MAIN_WINDOW_VITE_DEV_SERVER_URL` (the app's own origin in
+  `tauri dev`, `undefined` in a build, as in Forge) and `MAIN_WINDOW_VITE_NAME`.
+  It also makes the production branch,
+  `loadFile(path.join(__dirname, '../renderer/main_window/index.html'))`,
+  find the page. The value is the page's folder (`''` for the project root,
+  where Forge's template keeps `index.html`).
+- **electron-vite**: `src/main/index.*`, `src/preload/index.*` and
+  `src/renderer/index.html`. The generated `vite.config.mjs` imports
+  `electron.vite.config.*` and uses its `renderer` section (framework plugins
+  such as React or Vue, `resolve.alias`, `css`). `import icon from
+  '../../resources/icon.png?asset'` gives the file's URL in the app, which
+  `nativeImage`, `Tray` and `BrowserWindow`'s `icon` accept.
+
+Forge and electron-vite keep building the Electron app as before.
 
 ### Webpack and rspack
 
@@ -219,14 +249,31 @@ The scaffolder only writes files; if you prefer to see each one (Vite):
   schemes you handle with `protocol.handle`, and `loadURL('file://…')`
   (treated like `loadFile`: the page at that path in the build).
 - Renderer pages: `<script src="renderer.js">` without `type="module"` is
-  bundled anyway (the plugin adds the attribute). A
-  `<meta http-equiv="Content-Security-Policy" content="script-src 'self'">`
-  stays valid: tauri-electron injects no inline scripts.
+  bundled anyway (the plugin adds the attribute). The tutorial's
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">`
+  keeps working: tauri-electron injects no inline scripts, and the bundler
+  plugins add its IPC and bridge schemes (`ipc:`, `tauri-electron:`) to the
+  policy's `connect-src`. `webContents.executeJavaScript()` works on such
+  pages too, as in Electron.
+- `require()` of your own files and of npm packages (`require('./menu')`,
+  `require('./config.json')`, `require('electron-squirrel-startup')`), in
+  `tauri dev` as in builds: the Vite plugin turns static requires into imports
+  in development, and files that assign `module.exports` into ES modules
+  (option `commonjs: false` turns this off). Packages that
+  `require('electron')`, such as electron-store or electron-log, share the
+  app's tauri-electron.
+- Electron's default menu (File, Edit, View, Window, Help, with reload,
+  devtools and zoom shortcuts) when the app sets none; `Menu.setApplicationMenu(null)`
+  removes it, as in Electron.
 - `contextBridge.exposeInMainWorld`, `ipcRenderer.invoke/send/on`,
   `ipcMain.handle/on`, `webContents.send`, `event.reply`, `event.sender`,
   `MessagePort`s, `sendSync` + `event.returnValue`.
 - `process.platform`, `process.argv`, `process.env`, `process.versions`
-  (no `electron` key: use it to detect which runtime you are on),
+  (`electron` is the version in your `package.json`, `chrome` the system
+  webview's version, so code and tutorials that print or check them keep
+  working; `process.versions['tauri-electron']` and `.tauri` tell you that
+  you run on Tauri; the bundler plugins' `electronVersions: false` leaves
+  `electron` and `chrome` out),
   `process.on('uncaughtException' / 'unhandledRejection' / 'exit')`,
   `process.stdout.write`, `process.kill`, `process.memoryUsage()` and the
   rest of what main-process code uses of [`process`](#process).

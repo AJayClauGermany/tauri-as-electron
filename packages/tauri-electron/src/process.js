@@ -221,10 +221,12 @@ export const processShim = Object.assign(Object.create(EventEmitter.prototype), 
   execPath: '',
   pid: 0,
   title: 'electron',
-  // No `electron` key: apps test `process.versions.electron` to tell real
-  // Electron apart. `node` / `version` are added with the Node layer
-  // (node/install.js): libraries take `process.versions.node` to mean the
-  // Node built-ins are there.
+  // `electron` is the Electron version the app is written against and
+  // `chrome` the webview engine's version (applyAppVersions, applyProcessInfo),
+  // unless the bundler plugin's `electronVersions: false`; `tauri` and
+  // `webview` tell the runtime apart. `node` / `version` are added with the
+  // Node layer (node/install.js): libraries take `process.versions.node` to
+  // mean the Node built-ins are there.
   versions: { 'tauri-electron': '0.1.0' },
   version: '',
   release: { name: 'node' },
@@ -373,9 +375,33 @@ Object.defineProperty(processShim, 'argv0', { get: () => processShim.argv[0] ?? 
  * argv, env, execPath, pid, cwd. `type` is 'browser' in the main process
  * and 'renderer' in windows, like Electron.
  */
+/** The Electron API version tauri-electron follows: `process.versions.electron` of apps whose package.json names none. */
+export const ELECTRON_API_VERSION = '45.0.0'
+let electronVersions = true
+
+/**
+ * `process.versions.electron` from the app config the bundler plugin writes
+ * (`__TAURI_ELECTRON_APP__`): set before the main script runs, so its
+ * top-level code sees it, as in Electron.
+ */
+export function applyAppVersions(app) {
+  const target = installProcessShim()
+  electronVersions = app?.electronVersions !== false
+  if (electronVersions) target.versions.electron = app?.electronVersion ?? ELECTRON_API_VERSION
+  else delete target.versions.electron
+  return target
+}
+
 export function applyProcessInfo(info, extra = {}) {
   const target = installProcessShim()
   if (!info) return target
+  // tauri-plugin-electron's versions (main process), or those the main process gives a window.
+  if (info.tauriVersion) target.versions.tauri = info.tauriVersion
+  if (info.webviewVersion) {
+    target.versions.webview = info.webviewVersion
+    if (electronVersions) target.versions.chrome ??= info.webviewVersion
+  }
+  if (info.versions) Object.assign(target.versions, info.versions)
   if (Array.isArray(info.argv)) target.argv = [...info.argv]
   if (info.env) Object.assign(target.env, info.env)
   if (info.execPath) target.execPath = info.execPath

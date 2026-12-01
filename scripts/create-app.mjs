@@ -298,9 +298,80 @@ export function detectBundler(appDir, pkg) {
     if (forgeConfig || pkg.config?.forge) return { bundler: 'webpack', forge: true, forgeConfig, typescript: /\.[cm]?ts$/.test(forgeConfig ?? '') }
   }
   if (deps['@rspack/core'] || deps['@rspack/cli']) return { bundler: 'rspack' }
-  if (deps.vite || deps['electron-vite']) return { bundler: 'vite' }
+  if (deps['@electron-forge/plugin-vite']) {
+    const forgeConfig = FORGE_CONFIGS.find((f) => fs.existsSync(path.join(appDir, f)))
+    if (forgeConfig) return { bundler: 'vite', forgeVite: forgeViteEntries(fs.readFileSync(path.join(appDir, forgeConfig), 'utf8')), forgeConfig }
+  }
+  if (deps['electron-vite']) return { bundler: 'vite', electronVite: electronViteEntries(appDir) }
+  if (deps.vite) return { bundler: 'vite' }
   if (deps.webpack || deps['webpack-cli']) return { bundler: 'webpack' }
   return { bundler: 'vite' }
+}
+
+const ELECTRON_VITE_CONFIGS = ['electron.vite.config.ts', 'electron.vite.config.mts', 'electron.vite.config.js', 'electron.vite.config.mjs', 'electron.vite.config.cjs', 'electron.vite.config.cts']
+
+/**
+ * An electron-vite project's sources, by its conventions (`src/main`, `src/preload`,
+ * `src/renderer/index.html`); package.json#main is its build output (`out/main/index.js`).
+ */
+export function electronViteEntries(appDir) {
+  const index = (dir) => firstExisting(appDir, withExts([`${dir}/index`]))
+  return {
+    config: firstExisting(appDir, ELECTRON_VITE_CONFIGS),
+    main: index('src/main'),
+    preload: index('src/preload'),
+    html: firstExisting(appDir, ['src/renderer/index.html']),
+  }
+}
+
+/** vite.config.mjs for an electron-vite project: its renderer section, plus the main process and preload. */
+export function electronViteConfig({ config, preload, html }) {
+  const section = config
+    ? `// The renderer section of ${config} (framework plugins, aliases, css), as electron-vite uses it.
+import electronVite from './${config}'
+
+async function rendererConfig(env) {
+  const config = typeof electronVite === 'function' ? await electronVite(env) : await electronVite
+  const renderer = config?.renderer ?? {}
+  return typeof renderer === 'function' ? await renderer(env) : renderer
+}
+`
+    : 'const rendererConfig = async () => ({})\n'
+  return `import { defineConfig } from 'vite'
+import tauriElectron from 'tauri-electron/vite'
+${section}
+// One web build for the main process (electron-main.html), the preload and the renderer page
+// (${html ?? 'src/renderer/index.html'}, which loadFile(join(__dirname, '../renderer/index.html')) finds).
+// electron-vite itself keeps building the Electron app as before.
+export default defineConfig(async (env) => {
+  const renderer = await rendererConfig(env)
+  return {
+    ...renderer,
+    root: undefined,
+    plugins: [tauriElectron({ preload: ${preload ? `'${preload}'` : 'false /* set this to your preload script */'} }), ...(renderer.plugins ?? [])],
+    build: { ...renderer.build, outDir: 'dist', rollupOptions: { ...renderer.build?.rollupOptions, input: { 'electron-main': 'electron-main.html', index: '${html ?? 'src/renderer/index.html'}' } } },
+    server: { ...renderer.server, port: 1420, strictPort: true },
+  }
+})
+`
+}
+
+/**
+ * The entries of `@electron-forge/plugin-vite` in a Forge config's source: `build` entries
+ * (`{ entry, config, target: 'main' | 'preload' }`; Forge 6 had no `target`) and `renderer`
+ * names. Read as text: the config imports Forge packages the scaffolder does not load.
+ */
+export function forgeViteEntries(source) {
+  const strip = (text) => text.replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g, '')
+  const code = strip(source)
+  const value = (block, key) => new RegExp(`\\b${key}\\s*:\\s*['"\`]([^'"\`]+)['"\`]`).exec(block)?.[1] ?? null
+  const blocks = [...code.matchAll(/\{[^{}]*\}/g)].map((m) => m[0])
+  const builds = blocks.filter((b) => value(b, 'entry')).map((b) => ({ entry: value(b, 'entry'), target: value(b, 'target') }))
+  const main = builds.find((b) => b.target === 'main') ?? builds.find((b) => !b.target && !/preload/i.test(b.entry)) ?? null
+  const preloads = builds.filter((b) => b.target === 'preload' || (!b.target && /preload/i.test(b.entry))).map((b) => b.entry)
+  const rendererSection = /\brenderer\s*:\s*\[([\s\S]*?)\]/.exec(code)?.[1] ?? ''
+  const renderers = [...rendererSection.matchAll(/\bname\s*:\s*['"`]([^'"`]+)['"`]/g)].map((m) => m[1])
+  return { main: main?.entry ?? null, preloads, renderers }
 }
 
 const exists = (appDir, file) => fs.existsSync(path.join(appDir, file))
@@ -454,8 +525,18 @@ function addToProject(dir, options) {
   let summary
 
   if (bundler === 'vite') {
-    const mainFile = (pkg.main ?? 'main.js').replace(/^\.\//, '')
-    const preload = findPreload(appDir, mainFile)
+    // Electron Forge's Vite template and electron-vite: package.json#main is the build output
+    // (.vite/build/main.cjs, out/main/index.js).
+    const forgeVite = detected.forgeVite ?? null
+    const electronVite = detected.electronVite ?? null
+    const mainFile = (forgeVite?.main ?? electronVite?.main ?? pkg.main ?? 'main.js').replace(/^\.\//, '')
+    const preload = forgeVite?.preloads.length ? forgeVite.preloads.map((p) => p.replace(/^\.\//, '')) : (electronVite?.preload ?? findPreload(appDir, mainFile))
+    const preloadOption = Array.isArray(preload) ? (preload.length === 1 ? `'${preload[0]}'` : `[${preload.map((p) => `'${p}'`).join(', ')}]`) : preload ? `'${preload}'` : null
+    const forgeOption = forgeVite?.renderers.length
+      ? `,
+      // Electron Forge's Vite renderers (${detected.forgeConfig}) and the folder of each page ('' = project root).
+      forge: { renderers: { ${forgeVite.renderers.map((name) => `${/^[A-Za-z_$][\w$]*$/.test(name) ? name : `'${name}'`}: ''`).join(', ')} } }`
+      : ''
     // The hidden window that runs the Electron main process.
     write(
       'electron-main.html',
@@ -467,14 +548,14 @@ function addToProject(dir, options) {
     // Vite config (.mjs so it is ESM whatever package.json#type says).
     write(
       'vite.config.mjs',
-      `import { defineConfig } from 'vite'
+      electronVite ? electronViteConfig({ ...electronVite, preload: [preload].flat()[0] ?? null }) : `import { defineConfig } from 'vite'
 import tauriElectron from 'tauri-electron/vite'
 
 export default defineConfig({
   plugins: [
     // Aliases \`electron\` to tauri-electron, provides require('electron') and
     // injects the preload script into every page except electron-main.html.
-    tauriElectron({ preload: ${preload ? `'${preload}'` : `false /* set this to your preload script */`} }),
+    tauriElectron({ preload: ${preloadOption ?? `false /* set this to your preload script */`}${forgeOption} }),
   ],
   server: { port: 1420, strictPort: true },
 })
@@ -485,7 +566,7 @@ export default defineConfig({
     for (const [key, value] of Object.entries(scripts)) pkg.scripts[key] ??= value
     summary = `Bundler:      Vite (vite.config.mjs)
 Main process: ${mainFile} (loaded by electron-main.html)
-Preload:      ${preload ?? 'not found - set `preload` in vite.config.mjs'}`
+Preload:      ${preload ? [preload].flat().join(', ') : 'not found - set `preload` in vite.config.mjs'}${forgeVite ? `\nForge:        @electron-forge/plugin-vite entries and renderers (${forgeVite.renderers.join(', ') || 'none found'}) from ${detected.forgeConfig}` : ''}${electronVite ? `\nelectron-vite: renderer page ${electronVite.html ?? 'not found (src/renderer/index.html)'}${electronVite.config ? `, renderer config from ${electronVite.config}` : ''}` : ''}`
   } else {
     const configFile = `${bundler}.tauri.config.cjs`
     const sources = forge ? null : guessSources(appDir, pkg)
@@ -551,7 +632,7 @@ ${pageNote}
     work in the main process (the "node-*" features in src-tauri/Cargo.toml),
     as do util, stream, crypto, http, zlib; app files fs reads through
     __dirname are staged in src-tauri/electron-resources/.
-    vm, worker_threads and http2 do not exist yet:
+    vm and worker_threads work too; http2 does not exist yet:
     see ${REPO_URL}/blob/main/docs/MIGRATING.md
   - src-tauri/Cargo.toml: enable "single-instance" if you call
     app.requestSingleInstanceLock(), "updater" for autoUpdater,

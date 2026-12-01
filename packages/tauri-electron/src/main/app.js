@@ -190,6 +190,8 @@ class App extends EventEmitter {
     addRealRoots([...Object.values(this._paths), info?.resourcesPath, info?.cwd])
 
     this.emit('will-finish-launching')
+    // Electron's default menu (reload, devtools, zoom shortcuts) unless the main script chose one.
+    Menu._installDefault({ isPackaged: this.isPackaged, openExternal: (url) => import('./shell.js').then(({ shell }) => shell.openExternal(url)) })
     // macOS delivers the URL that launched the app before 'ready', as open-url.
     if (platform === 'darwin') {
       deepLink.getCurrent().then((urls) => urls && this._onOpened(urls), () => {})
@@ -342,11 +344,29 @@ class App extends EventEmitter {
   }
 
   getPath(name) {
+    // Before start-up has fetched the paths (code at the top of the main script, as
+    // electron-store's constructor): ask tauri-plugin-electron synchronously.
+    if (!(name in this._paths) && !this._ready) this._loadPathsSync()
     if (!(name in this._paths)) {
       if (!this._ready) throw new Error(`app.getPath('${name}') called before the app was ready`)
       throw new Error(`Failed to get '${name}' path`)
     }
     return this._paths[name]
+  }
+
+  _loadPathsSync() {
+    if (this._pathsSyncTried || !inTauri) return
+    this._pathsSyncTried = true
+    try {
+      const { status, text } = syncRequest('paths')
+      if (status !== 200) return
+      for (const [key, value] of Object.entries(JSON.parse(text))) if (value && !(key in this._paths)) this._paths[key] = value
+      const home = this._paths.home
+      for (const [key, folder] of Object.entries(HOME_FALLBACKS)) if (home && !(key in this._paths)) this._paths[key] = joinPath(home, folder)
+      addRealRoots(Object.values(this._paths))
+    } catch {
+      // No bridge (an older tauri-plugin-electron): getPath() throws as before.
+    }
   }
 
   setPath(name, value) {
@@ -491,9 +511,12 @@ class App extends EventEmitter {
    * `if (!app.requestSingleInstanceLock()) app.quit()` keeps working.
    */
   requestSingleInstanceLock() {
-    if (!hasNativePlugin() || !hasFeature('single-instance')) {
-      warnOnce('single-instance', "app.requestSingleInstanceLock(): no lock is taken. Enable the `single-instance` feature of tauri-plugin-electron in src-tauri/Cargo.toml.")
-    }
+    // Usually called at the top of the main script, before the plugin's features are known.
+    loadProcessInfo().then(() => {
+      if (!hasNativePlugin() || !hasFeature('single-instance')) {
+        warnOnce('single-instance', "app.requestSingleInstanceLock(): no lock is taken. Enable the `single-instance` feature of tauri-plugin-electron in src-tauri/Cargo.toml.")
+      }
+    })
     this._singleInstanceLock = true
     return true
   }

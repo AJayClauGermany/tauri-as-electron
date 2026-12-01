@@ -36,7 +36,7 @@ const windows = new Map()
 
 // Menu.setApplicationMenu gives every window the new menu: hide it again where the bar is hidden.
 bus.on('application-menu-set', () => {
-  for (const win of windows.values()) if (!win._state.menuBarVisible) win._applyMenuBarVisibility()
+  for (const win of windows.values()) if (win._menuBarHidden()) win._applyMenuBarVisibility()
 })
 const contentsById = new Map()
 const contentsByLabel = new Map()
@@ -54,6 +54,11 @@ const RENDERER_EVENTS = new Set([
   'page-favicon-updated', 'update-target-url', 'media-started-playing', 'media-paused', 'audio-state-changed',
 ])
 
+/** Whether a page refused to evaluate code because of its Content-Security-Policy (see views.js). */
+function isCspEvalError(error) {
+  return error?.name === 'EvalError' || /unsafe-eval|Content Security Policy/i.test(String(error?.message ?? ''))
+}
+
 /**
  * Turn a loadFile() path into an app-relative URL Tauri understands. Real
  * paths under the app root (`path.join(app.getAppPath(), 'index.html')`)
@@ -63,6 +68,11 @@ export function fileToUrl(filePath, options = {}) {
   let p = String(toProjectPath(String(filePath))).replace(/\\/g, '/')
   if (p.startsWith('file://')) p = p.slice('file://'.length)
   p = p.replace(/^\/+/, '')
+  // Electron Forge's Vite plugin packages renderer `name` at `.vite/renderer/<name>/`, and its
+  // main process loads `path.join(__dirname, '../renderer/<name>/index.html')`.
+  const forge = globalThis.__TAURI_ELECTRON_APP__?.forgeRenderers
+  const renderer = forge && /^(?:\.vite\/)?renderer\/([^/]+)\/(.*)$/.exec(p)
+  if (renderer && Object.hasOwn(forge, renderer[1])) p = (forge[renderer[1]] ? `${forge[renderer[1]]}/` : '') + renderer[2]
   let url = encodeURI(p)
   if (options.query && Object.keys(options.query).length) url += `?${new URLSearchParams(options.query)}`
   else if (options.search) url += options.search.startsWith('?') ? options.search : `?${options.search}`
@@ -614,7 +624,12 @@ export class WebContents extends EventEmitter {
     const { promise, resolve, reject } = deferred()
     this._pending.set(id, { resolve, reject })
     this._command('execute', { id, code: String(code) })
-    return promise
+    // A page whose CSP forbids eval (Electron's recommended policy does) refuses the bootstrap's
+    // eval; Electron's executeJavaScript is not subject to it: evaluate natively instead.
+    return promise.catch((error) => {
+      if (!hasNativePlugin() || !isCspEvalError(error)) throw error
+      return import('./views.js').then(({ evaluateNatively }) => evaluateNatively(this, code))
+    })
   }
 
   executeJavaScriptInIsolatedWorld(_worldId, scripts) {
@@ -800,7 +815,9 @@ export class WebContents extends EventEmitter {
 
   openDevTools() {
     if (this._win._options.webPreferences?.devTools === false) return
-    native('open_devtools', { label: this._label }).then((opened) => {
+    // Apps call this right after `new BrowserWindow()` (Forge's templates do): wait for the webview.
+    const created = this._win._nativeReady?.promise ?? Promise.resolve()
+    created.then(() => native('open_devtools', { label: this._label })).then((opened) => {
       if (!opened) {
         warnOnce('devtools', 'webContents.openDevTools() needs a debug build (or the `devtools` feature of tauri-plugin-electron).')
         return
@@ -1065,6 +1082,8 @@ export class BrowserWindow extends EventEmitter {
       backgroundColor: options.backgroundColor ?? '#FFFFFF',
       scaleFactor: 1,
       menuBarVisible: !options.autoHideMenuBar,
+      // Like Electron, frameless windows (and a hidden title bar on Windows / Linux) show no menu bar.
+      frameless: options.frame === false || (!isMac && ['hidden', 'hiddenInset', 'customButtonsOnHover'].includes(options.titleBarStyle)),
       autoHideMenuBar: Boolean(options.autoHideMenuBar),
       opacity: options.opacity ?? 1,
       documentEdited: false,
@@ -1180,6 +1199,8 @@ export class BrowserWindow extends EventEmitter {
       node,
       zoomFactor: this.webContents._zoomFactor,
       titleBarOverlay: this._titleBarOverlayConfig(),
+      // process.versions in the page: electron / chrome as the main process has them, and the runtime's.
+      versions: Object.fromEntries(['electron', 'chrome', 'tauri', 'webview'].filter((k) => globalThis.process?.versions?.[k]).map((k) => [k, globalThis.process.versions[k]])),
       // The page may use <webview> (./views.js, ../renderer/webview-tag.js).
       webviewTag: Boolean(prefs.webviewTag),
     }
@@ -1245,7 +1266,7 @@ export class BrowserWindow extends EventEmitter {
       this._refreshGeometry()
       if (this.webContents._zoomFactor !== 1) native.setZoom(this.webContents._zoomFactor).catch(report('setZoom'))
       if (this._options.icon) this.setIcon(this._options.icon)
-      if (!this._state.menuBarVisible) this._applyMenuBarVisibility()
+      if (this._menuBarHidden()) this._applyMenuBarVisibility()
       if (!this._hasBootstrap(url)) {
         // No bootstrap in remote/blank pages: tauri-plugin-electron reports
         // the load; synthesize it if that does not happen in time.
@@ -1437,13 +1458,18 @@ export class BrowserWindow extends EventEmitter {
     this._state.visible = true
     this._call(async (n) => {
       await n.show()
+      // GTK shows every child of a window it shows, a hidden menu bar included.
+      if (this._menuBarHidden()) this._applyMenuBarVisibility()
       await n.setFocus()
     }, 'show')
   }
 
   showInactive() {
     this._state.visible = true
-    this._call((n) => n.show(), 'showInactive')
+    this._call(async (n) => {
+      await n.show()
+      if (this._menuBarHidden()) this._applyMenuBarVisibility()
+    }, 'showInactive')
   }
 
   hide() {
@@ -1838,8 +1864,10 @@ export class BrowserWindow extends EventEmitter {
   get shadow() { return this.hasShadow() }
   set shadow(flag) { this.setHasShadow(flag) }
 
-  setProgressBar(progress) {
-    const status = progress < 0 ? ProgressBarStatus.None : progress > 1 ? ProgressBarStatus.Indeterminate : ProgressBarStatus.Normal
+  setProgressBar(progress, options = {}) {
+    // options.mode (Windows): 'error' / 'paused' colour the bar; 'indeterminate' / 'none' as progress > 1 / < 0.
+    const MODES = { none: ProgressBarStatus.None, normal: ProgressBarStatus.Normal, indeterminate: ProgressBarStatus.Indeterminate, error: ProgressBarStatus.Error, paused: ProgressBarStatus.Paused }
+    const status = progress < 0 ? ProgressBarStatus.None : progress > 1 ? ProgressBarStatus.Indeterminate : (MODES[options?.mode] ?? ProgressBarStatus.Normal)
     const value = Math.max(0, Math.min(100, Math.round(progress * 100)))
     this._call((n) => n.setProgressBar({ status, progress: value }), 'setProgressBar')
   }
@@ -1962,7 +1990,7 @@ export class BrowserWindow extends EventEmitter {
       const native = menu ? await menu._build() : await TauriMenu.new({ items: [] })
       await native.setAsWindowMenu(n)
       // A new menu shows: hide it again if the bar is meant to be hidden.
-      if (!this._state.menuBarVisible) this._applyMenuBarVisibility()
+      if (this._menuBarHidden()) this._applyMenuBarVisibility()
     }, 'setMenu')
   }
 
@@ -1971,9 +1999,13 @@ export class BrowserWindow extends EventEmitter {
   }
 
   /** Show or hide the window's menu bar (Windows and Linux; macOS has none per window). */
+  _menuBarHidden() {
+    return !this._state.menuBarVisible || this._state.frameless
+  }
+
   _applyMenuBarVisibility() {
     if (isMac || !hasNativePlugin() || this._destroyed) return
-    const visible = this._state.menuBarVisible
+    const visible = !this._menuBarHidden()
     this._call(() => native('set_menu_visible', { label: this._label, visible }), 'setMenuBarVisibility')
   }
 

@@ -28,8 +28,11 @@ import { installWindowControls } from './window-controls.js'
 import { installWebviewTag } from './webview-tag.js'
 import { installDesktopCapture, DESKTOP_CAPTURE_CHANNEL } from './display-media.js'
 import { ipcRenderer } from './ipc-renderer.js'
+import { installWebNotification } from './web-notification.js'
 
 installProcessShim()
+// Electron's sandboxed preloads get `global` (an alias of globalThis) besides require and process.
+if (typeof globalThis.global === 'undefined') globalThis.global = globalThis
 
 /** Events the main process listens for (sent by webContents on subscription). */
 const subscribed = new Set()
@@ -567,6 +570,8 @@ if (isRenderer) {
   if (config?.titleBarOverlay) installWindowControls(config.titleBarOverlay)
   // getUserMedia({ chromeMediaSource: 'desktop' }) → getDisplayMedia() (screen sharing).
   installDesktopCapture(navigator.mediaDevices, (request) => ipcRenderer.invoke(DESKTOP_CAPTURE_CHANNEL, request))
+  // new Notification() (web API): shown by the main process, as renderer windows have no notification permission.
+  installWebNotification(ipcRenderer)
   // webPreferences.webviewTag: the <webview> element (./webview-tag.js).
   if (config?.webviewTag) installWebviewTag()
   // Like Electron, window.close() closes the BrowserWindow ('close' is still emitted);

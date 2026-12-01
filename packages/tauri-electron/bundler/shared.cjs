@@ -168,7 +168,7 @@ const SYSTEM_ROOTS = new Set([
  * path such as `/src/data.json` (from the rewritten `__dirname`) an app
  * file, and in development the project folder itself.
  */
-function appFilesConfig(root, { dev, sessionPreloads = [] }) {
+function appFilesConfig(root, { dev, sessionPreloads = [], electronVersions = true }) {
   let entries = []
   try {
     entries = fs.readdirSync(root).filter((name) => !name.startsWith('.') && name !== 'src-tauri' && !SYSTEM_ROOTS.has(name))
@@ -176,8 +176,13 @@ function appFilesConfig(root, { dev, sessionPreloads = [] }) {
     /* no project folder: nothing is app-relative */
   }
   const config = { root: dev ? root : null, entries }
-  const electron = electronMajor(root)
-  if (electron !== null) config.electron = electron
+  const electron = electronVersion(root)
+  if (electron !== null) {
+    config.electron = electron.major
+    config.electronVersion = electron.version
+  }
+  // process.versions.electron / chrome (see src/process.js); `electronVersions: false` leaves them out.
+  if (electronVersions === false) config.electronVersions = false
   // Which session preloads the renderers run (session.setPreloads does not warn about them).
   if (sessionPreloads.length) config.sessionPreloads = sessionPreloads.map((p) => p.name)
   return config
@@ -246,23 +251,32 @@ function sessionPreloads(root, option) {
  * (`"^28.1.0"` → 28), or null. APIs that changed shape between Electron
  * versions follow it: clipboard reads are synchronous before 45.
  */
-function electronMajor(root) {
+/**
+ * The Electron version the app is written against: the installed `electron`, else its range
+ * in package.json (`^45.2.0` → 45.2.0, `45` → 45.0.0). `{ major, version }` or null.
+ */
+function electronVersion(root) {
   // The installed version, when there is one: a range such as `>=44 <46` does not say.
   try {
     const installed = JSON.parse(fs.readFileSync(require.resolve('electron/package.json', { paths: [root] }), 'utf8'))
-    const major = /^(\d+)\./.exec(installed.version ?? '')
-    if (major) return Number(major[1])
+    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(installed.version ?? '')
+    if (match) return { major: Number(match[1]), version: match[0] }
   } catch {
     /* not installed: read the range */
   }
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
     const range = pkg.devDependencies?.electron ?? pkg.dependencies?.electron ?? pkg.optionalDependencies?.electron
-    const match = typeof range === 'string' ? /(\d+)/.exec(range.replace(/^npm:electron@/, '')) : null
-    return match ? Number(match[1]) : null
+    const match = typeof range === 'string' ? /(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(range.replace(/^npm:electron@/, '')) : null
+    return match ? { major: Number(match[1]), version: `${match[1]}.${match[2] ?? 0}.${match[3] ?? 0}` } : null
   } catch {
     return null
   }
+}
+
+/** The Electron major version the app is written against, or null (see electronVersion). */
+function electronMajor(root) {
+  return electronVersion(root)?.major ?? null
 }
 
 // --- Node built-ins in renderer pages -------------------------------------------------------
@@ -781,7 +795,52 @@ function rewriteWorkerUrls(code, file, root) {
     })
 }
 
+// --- Content-Security-Policy of the app's pages -------------------------------------------
+
+/**
+ * The connections tauri-electron's runtime makes from every page: Tauri's IPC and the
+ * synchronous bridge of tauri-plugin-electron (window config, sendSync, sync dialogs, …).
+ * `ipc:` / `tauri-electron:` on Linux and macOS, `http://<scheme>.localhost` on Windows.
+ */
+const RUNTIME_CONNECT_SOURCES = ['ipc:', 'http://ipc.localhost', 'tauri-electron:', 'http://tauri-electron.localhost']
+const CSP_META = /<meta\b(?=[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy\b)[^>]*>/gi
+const CSP_CONTENT = /(\bcontent\s*=\s*)(["'])([\s\S]*?)\2/i
+
+/**
+ * Electron's tutorial puts `<meta http-equiv="Content-Security-Policy" content="default-src
+ * 'self'; script-src 'self'">` in every page. In Tauri that also blocks the IPC and bridge
+ * schemes (they are not 'self'): add them to `connect-src`, as Tauri does to the CSP it manages.
+ */
+function allowRuntimeInCsp(html) {
+  return html.replace(CSP_META, (meta) =>
+    meta.replace(CSP_CONTENT, (_match, prefix, quote, content) => `${prefix}${quote}${allowRuntimeInPolicy(content)}${quote}`),
+  )
+}
+
+function allowRuntimeInPolicy(policy) {
+  const directives = policy.split(';').map((d) => d.trim()).filter(Boolean)
+  const find = (name) => directives.findIndex((d) => d.split(/\s+/)[0].toLowerCase() === name)
+  const extend = (sources) => {
+    const kept = sources.filter((source) => source !== "'none'")
+    return [...kept, ...RUNTIME_CONNECT_SOURCES.filter((source) => !kept.includes(source))]
+  }
+  const connect = find('connect-src')
+  const fallback = find('default-src')
+  if (connect >= 0) {
+    const [name, ...sources] = directives[connect].split(/\s+/)
+    directives[connect] = [name, ...extend(sources)].join(' ')
+  } else if (fallback >= 0) {
+    directives.push(['connect-src', ...extend(directives[fallback].split(/\s+/).slice(1))].join(' '))
+  } else {
+    return policy
+  }
+  return directives.join('; ')
+}
+
 module.exports = {
+  allowRuntimeInCsp,
+  allowRuntimeInPolicy,
+  RUNTIME_CONNECT_SOURCES,
   scanSources,
   lazySourceScan,
   NODE_BUILTINS,

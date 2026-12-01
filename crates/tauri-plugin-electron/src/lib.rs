@@ -477,6 +477,46 @@ fn handle_bridge<R: Runtime>(
                 b"enable the `dialog` feature of tauri-plugin-electron".to_vec(),
             );
         }
+        // app.getPath() before 'ready' (electron-store and others build their
+        // paths at the top of the main script); afterwards it is answered from
+        // the paths fetched at start-up.
+        "paths" => {
+            if label != MAIN_LABEL {
+                respond(
+                    responder,
+                    403,
+                    "text/plain",
+                    b"app paths are main-process only".to_vec(),
+                );
+                return;
+            }
+            let resolver = app.path();
+            let entry = |value: tauri::Result<std::path::PathBuf>| {
+                value.ok().map(|p| p.to_string_lossy().into_owned())
+            };
+            respond_json(
+                responder,
+                200,
+                &json!({
+                    "home": entry(resolver.home_dir()),
+                    "appData": entry(resolver.config_dir()),
+                    "userData": entry(resolver.app_config_dir()),
+                    "sessionData": entry(resolver.app_config_dir()),
+                    "temp": entry(resolver.temp_dir()),
+                    "exe": entry(resolver.resource_dir()),
+                    "module": entry(resolver.resource_dir()),
+                    "desktop": entry(resolver.desktop_dir()),
+                    "documents": entry(resolver.document_dir()),
+                    "downloads": entry(resolver.download_dir()),
+                    "music": entry(resolver.audio_dir()),
+                    "pictures": entry(resolver.picture_dir()),
+                    "videos": entry(resolver.video_dir()),
+                    "logs": entry(resolver.app_log_dir()),
+                    "crashDumps": entry(resolver.app_log_dir()),
+                    "cache": entry(resolver.cache_dir()),
+                }),
+            );
+        }
         // screen.getCursorScreenPoint(), synchronous like Electron's. Asked
         // off the main thread: Tauri answers it through the event loop.
         "cursor" => {
@@ -873,6 +913,10 @@ struct ProcessInfo {
     features: Vec<&'static str>,
     /// Origins whose pages get the preload and IPC (see `trusted_origins.rs`).
     trusted_origins: Vec<Value>,
+    /// Tauri's version and the system webview's (WebView2, WebKitGTK, WKWebView),
+    /// for `process.versions`.
+    tauri_version: &'static str,
+    webview_version: Option<String>,
 }
 
 #[tauri::command]
@@ -900,6 +944,8 @@ fn process_info<R: Runtime>(app: AppHandle<R>) -> ProcessInfo {
             .resource_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        tauri_version: tauri::VERSION,
+        webview_version: tauri::webview_version().ok(),
     }
 }
 

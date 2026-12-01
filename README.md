@@ -26,9 +26,10 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 | [`packages/tauri-electron`](packages/tauri-electron) | The library. `import … from 'electron'` resolves here. Includes a Vite plugin (`tauri-electron/vite`) that sets everything up, and a webpack / rspack plugin (`tauri-electron/webpack`) for projects that build with those. |
 | [`crates/tauri-plugin-electron`](crates/tauri-plugin-electron) | Small Rust plugin for what Tauri's JS API and official plugins cannot do: `sendSync`, `process.argv`/`env`, devtools, `shell.trashItem`, `protocol.handle`, navigation and macOS app events. |
 | [`templates/tauri-electron-app`](templates/tauri-electron-app) | Starter template: an Electron-shaped project (main / preload / renderer) that builds as a Tauri app. |
-| [`scripts/create-app.mjs`](scripts/create-app.mjs) | `npx github:AJayClauGermany/tauri-as-electron my-app` (new app from the template) or `--into <dir>` (add Tauri to an existing Electron project; Vite, webpack, rspack or Electron Forge's webpack plugin). |
+| [`scripts/create-app.mjs`](scripts/create-app.mjs) | `npx github:AJayClauGermany/tauri-as-electron my-app` (new app from the template) or `--into <dir>` (add Tauri to an existing Electron project; Vite, webpack, rspack, Electron Forge's webpack or Vite plugin, or electron-vite). |
 | [`apps/kitchen-sink`](apps/kitchen-sink) | Exercises ~100 Electron APIs. Runs unchanged on **both** Tauri and real Electron, so you can compare behaviour side by side. |
 | [`docs/MIGRATING.md`](docs/MIGRATING.md) | Step-by-step guide for porting an Electron app, and how to read the errors you may hit. |
+| [`docs/ELECTRON-DOCS.md`](docs/ELECTRON-DOCS.md) | Electron's own tutorials, its official examples (fiddles) and the starter templates it recommends, run on tauri-electron: what works and what differs. |
 | [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md) | What is implemented, partial, or missing, and the behavioural differences. |
 | [`docs/TARGET-APPS.md`](docs/TARGET-APPS.md) | The Electron APIs VS Code and GitHub Desktop rely on, and where each one stands. |
 | [`docs/APP-SURVEY.md`](docs/APP-SURVEY.md) | How 30 open-source Electron apps use Electron, what blocks each of them, and the scripts behind it ([`scripts/survey`](scripts/survey)). |

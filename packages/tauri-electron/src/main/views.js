@@ -103,6 +103,42 @@ async function evaluateInView(contents, code) {
   return settle(answer)
 }
 
+/**
+ * executeJavaScript for a page whose Content-Security-Policy forbids `eval` (Electron's
+ * recommended one does): the code goes into the natively evaluated script itself, which page
+ * CSP does not apply to. First as an expression (a returned promise is awaited, as
+ * executeJavaScript does); if it is not one (statements), as a plain script, whose completion
+ * value the webview returns.
+ */
+export async function evaluateNatively(contents, code) {
+  const id = nextEval++
+  const source = String(code)
+  const run = (script) => native('view_eval', { label: contents._label, script })
+  const asExpression = evalScript(id, source).replace(`(0, eval)(${JSON.stringify(source)})`, `(\n${source}\n)`)
+  const first = await run(asExpression).catch(() => '')
+  // No answer at all: the script did not compile, so the code is not an expression.
+  if (first === '' || first == null) {
+    // Not an expression: run it as it is.
+    const raw = await run(`${source}\n`)
+    if (raw === '' || raw == null) throw new Error('Script failed to execute')
+    try {
+      return typeof raw === 'string' ? JSON.parse(raw) : raw
+    } catch {
+      return undefined
+    }
+  }
+  let answer = parseAnswer(first)
+  let wait = 15
+  while (answer.pending) {
+    if (contents.isDestroyed()) throw new Error('The webContents was destroyed')
+    await new Promise((resolve) => setTimeout(resolve, wait))
+    wait = Math.min(wait * 2, 200)
+    answer = parseAnswer(await run(pollScript(id)))
+    if (answer.gone) throw new Error('The page navigated before the script finished')
+  }
+  return settle(answer)
+}
+
 /** Commands the renderer bootstrap would run, as script for a page without it. */
 const SCRIPT_COMMANDS = {
   'history-go': ({ offset }) => `history.go(${Number(offset) || 0})`,

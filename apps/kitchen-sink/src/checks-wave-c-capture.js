@@ -6,7 +6,7 @@ import { BrowserWindow, desktopCapturer, screen, session } from 'electron'
 import path from 'node:path'
 
 const dirname = import.meta.dirname
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 
 function assert(condition, message) {
   if (!condition) throw new Error(`Assertion failed: ${message}`)

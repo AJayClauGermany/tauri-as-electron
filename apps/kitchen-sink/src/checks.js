@@ -46,11 +46,12 @@ import { waveCForkChecks } from './checks-wave-c-fork.js'
 import { waveCWebRequestTlsChecks } from './checks-wave-c-webrequest-tls.js'
 import { waveCLocalOriginsChecks } from './checks-wave-c-local-origins.js'
 import { waveDMainChecks } from './checks-wave-d-main.js'
+import { waveEChecks } from './checks-wave-e.js'
 import { waveDNodeChecks } from './checks-wave-d-node.js'
 import { waveDCryptoChecks } from './checks-wave-d-crypto.js'
 import { waveDWsChecks } from './checks-wave-d-ws.js'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 
 const dirname = import.meta.dirname
 
@@ -588,7 +589,7 @@ const coreChecks = [
 
 // Module checks override same-named core checks.
 const moduleIds = new Set(moduleChecks.map((c) => c.id))
-export const checks = [...coreChecks.filter((c) => !moduleIds.has(c.id)), ...moduleChecks, ...nodeChecks, ...layer2Checks, ...layer3Checks, ...layer4Checks, ...waveAChecks, ...waveBNative2Checks, ...waveBBundlerChecks, ...waveBRendererChecks, ...waveBNative1Checks, ...waveBWindowChecks, ...waveCNativeModuleChecks, ...waveCForkChecks, ...waveCWebRequestTlsChecks, ...waveCLocalOriginsChecks, ...waveDMainChecks, ...waveDNodeChecks, ...waveDCryptoChecks, ...waveDWsChecks, ...waveCWorkersVmChecks, ...waveCCaptureChecks, ...waveCViewsChecks]
+export const checks = [...coreChecks.filter((c) => !moduleIds.has(c.id)), ...moduleChecks, ...nodeChecks, ...layer2Checks, ...layer3Checks, ...layer4Checks, ...waveAChecks, ...waveBNative2Checks, ...waveBBundlerChecks, ...waveBRendererChecks, ...waveBNative1Checks, ...waveBWindowChecks, ...waveCNativeModuleChecks, ...waveCForkChecks, ...waveCWebRequestTlsChecks, ...waveCLocalOriginsChecks, ...waveDMainChecks, ...waveDNodeChecks, ...waveDCryptoChecks, ...waveDWsChecks, ...waveCWorkersVmChecks, ...waveCCaptureChecks, ...waveCViewsChecks, ...waveEChecks]
 
 export function applicationMenu() {
   const isMac = process.platform === 'darwin'

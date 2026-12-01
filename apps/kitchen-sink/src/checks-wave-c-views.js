@@ -53,7 +53,7 @@ async function withWindow(fn, webPreferences = {}) {
   }
 }
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 
 /**
  * A local page without the renderer bootstrap (a "remote" page). On

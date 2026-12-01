@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
-const isElectron = Boolean(process.versions.electron)
+const isElectron = !process.versions['tauri-electron']
 
 function assert(condition, message) {
   if (!condition) throw new Error(`Assertion failed: ${message}`)

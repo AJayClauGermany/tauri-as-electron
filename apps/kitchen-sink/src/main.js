@@ -50,7 +50,7 @@ globalThis.kitchenTrace = (message) => progress({ id: message, status: 'note' })
 
 ipcMain.handle('kitchen:report', async (_event, results) => {
   if (!SMOKE_URL) return false
-  await postSmoke({ runtime: process.versions.electron ? 'electron' : 'tauri', results })
+  await postSmoke({ runtime: process.versions['tauri-electron'] ? 'tauri' : 'electron', results })
   setTimeout(() => app.quit(), 100)
   return true
 })
