@@ -65,3 +65,4 @@ export default electron
 
 // Last: registers an ipcMain handler (screen sharing), so ipcMain must exist.
 import './main/desktop-capture-channel.js'
+import './main/web-notification-channel.js'

@@ -56,7 +56,7 @@ const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { NODE_BUILTINS, NODE_SHIMS, PACKAGE_SHIMS, NATIVE_MODULE_SHIMS, LOG_ENDPOINT, appFilesConfig, stageAppFiles, sessionPreloads, writeSchemes, rendererNode, lazySourceScan, workerThreads } = require('./bundler/shared.cjs')
+const { allowRuntimeInCsp, NODE_BUILTINS, NODE_SHIMS, PACKAGE_SHIMS, NATIVE_MODULE_SHIMS, LOG_ENDPOINT, appFilesConfig, stageAppFiles, sessionPreloads, writeSchemes, rendererNode, lazySourceScan, workerThreads } = require('./bundler/shared.cjs')
 const forkShared = require('./bundler/fork.cjs')
 const { forkWebpackConfig, runForkBuild } = require('./bundler/fork-webpack.cjs')
 const { TRUSTED_URL, wantsTrustedRenderer, trustedPreloads, addWebpackTrustedRenderer } = require('./bundler/trusted.cjs')
@@ -447,6 +447,18 @@ class TauriElectronPlugin {
           compilation.emitAsset(mainHtml, new bundler.sources.RawSource(html))
         },
       )
+    })
+
+    // --- pages' Content-Security-Policy <meta>: allow tauri-electron's IPC and bridge schemes -----
+    compiler.hooks.thisCompilation.tap(NAME, (compilation) => {
+      compilation.hooks.processAssets.tap({ name: NAME, stage: bundler.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_TRANSFER }, (assets) => {
+        for (const name of Object.keys(assets)) {
+          if (!name.endsWith('.html')) continue
+          const html = compilation.getAsset(name).source.source().toString()
+          const updated = allowRuntimeInCsp(html)
+          if (updated !== html) compilation.updateAsset(name, new bundler.sources.RawSource(updated))
+        }
+      })
     })
 
     // --- dev: main window console → terminal -----------------------------------------------------

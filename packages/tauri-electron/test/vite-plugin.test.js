@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import tauriElectron, { rewritePathGlobals, moduleScripts, NODE_BUILTINS } from '../vite.js'
+import tauriElectron, { rewritePathGlobals, moduleScripts, commonjsForDev, NODE_BUILTINS } from '../vite.js'
 
 describe('rewritePathGlobals', () => {
   const rewrite = (code) => rewritePathGlobals(code, '/src', '/src/main.js')
@@ -40,6 +40,16 @@ describe('moduleScripts', () => {
       expect(moduleScripts(html)).toBe(html)
     }
   })
+
+  it('leaves scripts that do not exist classic, so the build does not fail (as Electron only logs a 404)', () => {
+    const exists = (src) => src === './renderer.js' || src === '/main.js'
+    expect(moduleScripts('<script src="./renderer.js"></script><script src="./missing.js"></script>', exists)).toBe(
+      '<script type="module" src="./renderer.js"></script><script src="./missing.js"></script>',
+    )
+    expect(moduleScripts('<script src="/main.js?v=1"></script>', exists)).toBe('<script type="module" src="/main.js?v=1"></script>')
+    // Remote scripts are not looked up.
+    expect(moduleScripts('<script src="https://cdn.example/x.js"></script>', exists)).toBe('<script type="module" src="https://cdn.example/x.js"></script>')
+  })
 })
 
 /** Drive the plugin's hooks the way Vite does, without a Vite build. */
@@ -56,9 +66,10 @@ describe('page injection', () => {
 
   it('loads require, the bootstrap and the preload(s) through one virtual module, in that order', () => {
     const p = plugin({ preload: ['src/preload.js', '/other/pre.js'] })
-    const { tags, html: out } = p.transformIndexHtml.handler(html, { filename: `${process.cwd()}/index.html` })
+    // A page next to an existing renderer.js (scripts that do not exist stay classic).
+    const { tags, html: out } = p.transformIndexHtml.handler(html.replace('renderer.js', 'vite.js'), { filename: `${process.cwd()}/index.html` })
     expect(tags).toEqual([{ tag: 'script', attrs: { type: 'module', src: 'virtual:tauri-electron/renderer' }, injectTo: 'head-prepend' }])
-    expect(out).toContain('<script type="module" src="renderer.js">')
+    expect(out).toContain('<script type="module" src="vite.js">')
     const resolved = p.resolveId('virtual:tauri-electron/renderer')
     expect(p.load(resolved).trim().split('\n')).toEqual([
       "import 'tauri-electron/require'",
@@ -207,5 +218,79 @@ describe('app files for fs', async () => {
     const root = project({ 'src/data.json': '{}', 'src-tauri/tauri.conf.json': '{}' })
     expect(stageAppFiles(root)).toBeNull()
     expect(fs.existsSync(path.join(root, 'src-tauri/electron-resources'))).toBe(false)
+  })
+})
+
+describe('commonjsForDev', () => {
+  const resolvable = (ids) => (id) => ids.includes(id)
+  /** Evaluate rewritten code as an ES module would run it, with imports supplied by `modules`. */
+  const run = (code, modules = {}) => {
+    const imports = []
+    const body = code.replace(/import \* as (\w+) from ("[^"]+");/g, (_, local, id) => {
+      imports.push([local, modules[JSON.parse(id)]])
+      return ''
+    })
+    const exported = {}
+    const withExports = body
+      .replace(/export default (\w+);/g, (_, v) => `__out.default = ${v};`)
+      .replace(/export \{ (\w+) as '([^']+)' \};/g, (_, v, n) => `__out[${JSON.stringify(n)}] = ${v};`)
+      .replace(/export \{ (\w+) as (\w+) \};/g, (_, v, n) => `__out.${n} = ${v};`)
+    // eslint-disable-next-line no-new-func
+    new Function('__out', 'require', ...imports.map(([l]) => l), withExports)(exported, () => 'runtime', ...imports.map(([, m]) => m))
+    return exported
+  }
+
+  it('leaves code without CommonJS alone', async () => {
+    expect(await commonjsForDev(`import { app } from 'electron'\napp.whenReady()`, () => true)).toBeNull()
+    expect(await commonjsForDev(`const { app } = require('electron'); const p = require('node:path'); require('fs')`, () => true)).toBeNull()
+  })
+
+  it('hoists static requires of project files and packages to imports, on the first line', async () => {
+    const out = await commonjsForDev(`const { app } = require('electron')\nconst menu = require('./menu')\nif (require('electron-squirrel-startup')) app.quit()`, resolvable(['./menu', 'electron-squirrel-startup']))
+    expect(out.split('\n')).toHaveLength(3)
+    expect(out).toContain(`import * as __tauriElectronCjs0 from "./menu";`)
+    expect(out).toContain(`import * as __tauriElectronCjs1 from "electron-squirrel-startup";`)
+    expect(out).toContain(`const { app } = require('electron')`)
+    expect(out).toContain('if (__tauriElectronRequire(__tauriElectronCjs1)) app.quit()')
+  })
+
+  it("gives require()'s result: module.exports of CommonJS, the namespace of ES modules", async () => {
+    const code = `const a = require('a'); const b = require('b'); const c = require('c'); const d = require('d'); module.exports = { a, b, c, d }`
+    const esm = Object.defineProperty({ x: 1 }, Symbol.toStringTag, { value: 'Module' })
+    const converted = Object.defineProperty({ default: 'ignored', 'module.exports': false }, Symbol.toStringTag, { value: 'Module' })
+    const out = run(await commonjsForDev(code, () => true), {
+      a: { default: false }, // Vite's pre-bundled `module.exports = false` (electron-squirrel-startup)
+      b: { __esModule: true, default: 1, y: 2 }, // a CommonJS module that sets __esModule
+      c: esm,
+      d: converted, // a project file this transform turned into an ES module
+    })
+    expect(out.default).toEqual({ a: false, b: { __esModule: true, default: 1, y: 2 }, c: esm, d: false })
+  })
+
+  it('gives a required JSON file its parsed value', async () => {
+    const out = await commonjsForDev(`const config = require('./config.json'); module.exports = config.name`, () => true)
+    expect(out).toContain(`import __tauriElectronCjs0 from "./config.json";`)
+    expect(out).not.toContain('__tauriElectronRequire')
+  })
+
+  it('leaves requires that do not resolve to the runtime require (optional dependencies)', async () => {
+    const out = await commonjsForDev(`let x; try { x = require('optional') } catch {} module.exports = x`, () => false)
+    expect(run(out).default).toBe('runtime')
+  })
+
+  it('turns files that assign module.exports / exports.x into ES modules', async () => {
+    const out = await commonjsForDev(`'use strict'\nfunction build() { return 1 }\nexports.build = build\nexports.other = 2`, () => true)
+    expect(out.split('\n')[1]).toBe('function build() { return 1 }')
+    const mod = run(out)
+    expect(mod.default).toEqual({ build: expect.any(Function), other: 2 })
+    expect(mod['module.exports']).toBe(mod.default)
+    expect(mod.build()).toBe(1)
+    expect(mod.other).toBe(2)
+  })
+
+  it('does not wrap ES modules or mention requires in strings and comments', async () => {
+    expect(await commonjsForDev(`export const x = 1\n// module.exports = x\nconsole.log("require('./a')")`, () => true)).toBeNull()
+    expect(await commonjsForDev(`import x from 'y'\nmodule.exports = x`, () => true)).toBeNull()
+    expect(await commonjsForDev(`import fs = require('fs')\nimport y = require('./y')`, () => true)).toBeNull()
   })
 })

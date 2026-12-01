@@ -37,12 +37,20 @@ The plugin:
 - gives classic `<script src>` tags `type="module"` so Vite bundles them;
 - makes `process.env` read the real environment instead of Vite's `{}`;
 - adds every root-level `*.html` to the build inputs;
-- in dev, prints the hidden main window's console in the terminal.
+- in dev, prints the hidden main window's console in the terminal;
+- in dev, turns static `require()`s of project files and packages into
+  imports (a build bundles them anyway), and keeps packages that
+  `require('electron')` on the app's one copy of tauri-electron;
+- adds tauri-electron's IPC and bridge schemes to the `connect-src` of a
+  page's CSP `<meta>` (Electron's tutorial puts one in every page).
 
 Options: `preload` (string or array), `mainHtml` (default
 `electron-main.html`), `aliasPath` (default `true`), `require` (default
-`true`), `moduleScripts` (default `true`), `forwardMainConsole` (default
-`true`), `trustedOrigins` (default `'auto'`: when `src-tauri/tauri.conf.json`
+`true`), `moduleScripts` (default `true`), `commonjs` (default `true`: the
+dev-time `require()` rewrite), `forwardMainConsole` (default
+`true`), `forge` (Electron Forge's Vite plugin: `{ renderers: { main_window: '' } }`,
+each renderer name and its page's folder; defines `MAIN_WINDOW_VITE_DEV_SERVER_URL`
+/ `MAIN_WINDOW_VITE_NAME`), `trustedOrigins` (default `'auto'`: when `src-tauri/tauri.conf.json`
 declares `plugins.electron.trustedOrigins`, build the bootstrap and the
 preloads as one classic script that tauri-plugin-electron runs in pages of
 those origins), `trustedPreload` (their preload; default `preload`).

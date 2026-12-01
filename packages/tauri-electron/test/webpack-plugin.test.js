@@ -137,6 +137,8 @@ describe.each([
     const page = read('main_window/index.html')
     expect(page).toContain('main_window.js')
     expect(page).not.toContain('electron-main.js')
+    // Electron's recommended CSP, opened to tauri-electron's IPC and bridge schemes.
+    expect(page).toContain("connect-src 'self' ipc: http://ipc.localhost tauri-electron: http://tauri-electron.localhost")
   })
 
   it('builds the main process for a webview', async () => {

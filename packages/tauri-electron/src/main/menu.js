@@ -25,6 +25,8 @@ import { resolveImage } from './native-image.js'
 
 let nextItemId = 1
 let applicationMenu = null
+/** Whether the app chose its menu (null included): then no default menu is installed. */
+let applicationMenuChosen = false
 
 const isMac = platform === 'darwin'
 
@@ -221,6 +223,35 @@ export class Menu extends EventEmitter {
   }
 
   static setApplicationMenu(menu) {
+    applicationMenuChosen = true
+    Menu._setApplicationMenu(menu)
+  }
+
+  /**
+   * Electron's default menu (lib/browser/default-menu.ts), installed at startup unless the app
+   * set a menu (or `null`) before: File, Edit, View (reload, devtools, zoom), Window and, while
+   * not packaged, Help with links to Electron's documentation. The app menu on macOS.
+   */
+  static _installDefault({ isPackaged = false, openExternal } = {}) {
+    if (applicationMenuChosen) return
+    const link = (label, url) => ({ label, click: () => openExternal?.(url) })
+    const help = {
+      role: 'help',
+      submenu: isPackaged
+        ? []
+        : [
+            link('Learn More', 'https://electronjs.org'),
+            link('Documentation', 'https://github.com/electron/electron/tree/main/docs#readme'),
+            link('Community Discussions', 'https://discord.gg/electronjs'),
+            link('Search Issues', 'https://github.com/electron/electron/issues'),
+          ],
+    }
+    const template = [...(isMac ? [{ role: 'appMenu' }] : []), { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]
+    if (help.submenu.length) template.push(help)
+    Menu._setApplicationMenu(Menu.buildFromTemplate(template))
+  }
+
+  static _setApplicationMenu(menu) {
     applicationMenu = menu
     const build = menu ? menu._build() : TauriMenu.new({ items: [] })
     build

@@ -59,7 +59,7 @@ for more):
 | `whenReady`, `isReady`, events `ready`, `will-finish-launching` | ✅ | `ready` fires after the sync caches below are filled. |
 | `getName`, `setName`, `name`, `getVersion` | ✅ | From `tauri.conf.json`. |
 | `getLocale`, `getSystemLocale`, `getPreferredSystemLanguages`, `getLocaleCountryCode` | ✅ | Cached. |
-| `getPath(name)`, `setPath`, `setAppLogsPath` | ✅ | Cached. `home`, `appData`, `userData`, `sessionData`, `temp`, `exe` (real executable, [native]), `module`, `desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`, `logs`, `crashDumps`. `userData` is `<appData>/<identifier>`, not `<appData>/<productName>`. |
+| `getPath(name)`, `setPath`, `setAppLogsPath` | ✅ | Cached; before `ready` (code at the top of the main script, such as `new Store()` of electron-store) answered over the synchronous bridge [native]. `home`, `appData`, `userData`, `sessionData`, `temp`, `exe` (real executable, [native]), `module`, `desktop`, `documents`, `downloads`, `music`, `pictures`, `videos`, `logs`, `crashDumps`. `userData` is `<appData>/<identifier>`, not `<appData>/<productName>`. |
 | `getAppPath` | 🟡 | Tauri's resource directory. |
 | `isPackaged` | 🟡 | `true` when served from the bundled frontend (also in `tauri build --debug`). |
 | `quit`, events `before-quit`, `will-quit`, `quit` | ✅ | Windows get `close` (cancelable) first, like Electron. |
@@ -98,9 +98,9 @@ for more):
 | `minimize`, `maximize`, `unmaximize`, `restore`, `setFullScreen`, `setSimpleFullScreen`, `setKiosk` + `is*` | ✅ | Cached; refreshed on resize. |
 | `setTitle`, `getTitle`, title follows `<title>` | ✅ | `page-title-updated` is cancelable. |
 | `getBounds`, `setBounds`, `getSize`, `setSize`, `getContentSize`, `setContentSize`, `getPosition`, `setPosition`, `center`, `setMinimumSize`, `setMaximumSize`, `getNormalBounds` | ✅ | Logical (DIP) units. Cached from window events. |
-| `setResizable`, `setMinimizable`, `setMaximizable`, `setClosable`, `setFocusable`, `setAlwaysOnTop`, `setSkipTaskbar`, `setVisibleOnAllWorkspaces`, `setContentProtection`, `setIgnoreMouseEvents`, `setBackgroundColor`, `setHasShadow`, `setProgressBar`, `flashFrame`, `setIcon`, `setOverlayIcon` | ✅ | |
+| `setResizable`, `setMinimizable`, `setMaximizable`, `setClosable`, `setFocusable`, `setAlwaysOnTop`, `setSkipTaskbar`, `setVisibleOnAllWorkspaces`, `setContentProtection`, `setIgnoreMouseEvents`, `setBackgroundColor`, `setHasShadow`, `setProgressBar`, `flashFrame`, `setIcon`, `setOverlayIcon` | ✅ | `setProgressBar`'s `mode` `error` / `paused` colour the bar on Windows (Linux shows them as normal). `setIgnoreMouseEvents(true, { forward: true })`: `forward` is not supported, so the page gets no mouse moves while the window ignores the mouse. |
 | `setMenu`, `removeMenu` | ✅ | `removeMenu` sets an empty menu. |
-| `setMenuBarVisibility`, `isMenuBarVisible`, `setAutoHideMenuBar`, `isMenuBarAutoHide`, `autoHideMenuBar` | ✅ | [native] Windows and Linux (macOS has no per-window menu bar, as in Electron). With auto-hide, Alt pressed and released alone toggles the bar (renderer bootstrap). |
+| `setMenuBarVisibility`, `isMenuBarVisible`, `setAutoHideMenuBar`, `isMenuBarAutoHide`, `autoHideMenuBar` | ✅ | [native] Windows and Linux (macOS has no per-window menu bar, as in Electron). Frameless windows (`frame: false`, or `titleBarStyle: 'hidden'` on Windows and Linux) show no menu bar, as in Electron. With auto-hide, Alt pressed and released alone toggles the bar (renderer bootstrap). |
 | events `close` (cancelable), `closed`, `focus`, `blur`, `show`, `hide`, `resize`, `move`, `resized`, `moved`, `maximize`, `unmaximize`, `minimize`, `restore`, `enter/leave-full-screen`, `enter/leave-html-full-screen`, `always-on-top-changed`, `ready-to-show` | ✅ | `ready-to-show` fires on the first `did-finish-load`. `resized` / `moved` fire once a resize or move has been quiet for 250 ms (on Linux too). `enter/leave-html-full-screen`: `element.requestFullscreen()` in the app's pages. |
 | `getAllWindows`, `getFocusedWindow`, `fromId`, `fromWebContents` | ✅ | |
 | `getParentWindow`, `getChildWindows` | ✅ | `setParentWindow` only affects windows created later. |
@@ -125,7 +125,7 @@ for more):
 | --- | --- | --- |
 | `send`, `postMessage(channel, message, [MessagePortMain])` | ✅ | Queued until the page has loaded. Structured-clone payloads. |
 | `ipc` (per-window `IpcMain`) | ✅ | Listeners run before `ipcMain`'s; `invoke` prefers its handlers. |
-| `executeJavaScript`, `executeJavaScriptInIsolatedWorld` | ✅ | Result must be structured-cloneable. There is a single world. |
+| `executeJavaScript`, `executeJavaScriptInIsolatedWorld` | ✅ | Result must be structured-cloneable. There is a single world. On a page whose Content-Security-Policy forbids `eval` (Electron's recommended one), the code is evaluated natively instead [native]; its result must then be JSON-serializable. |
 | `insertCSS`, `removeInsertedCSS` | ✅ | |
 | `setZoomFactor`, `getZoomFactor`, `setZoomLevel`, `getZoomLevel`, `zoomFactor`, `zoomLevel`, `setVisualZoomLevelLimits` (no-op) | ✅ | |
 | `loadURL`, `loadFile`, `reload`, `stop`, `getURL`, `getTitle`, `isLoading`, `isDestroyed`, `focus`, `isFocused`, `getOSProcessId` (app pid), `getProcessId` | ✅ | |
@@ -189,12 +189,13 @@ for more):
 | `clipboard.writeBuffer/readBuffer`, `readFindText/writeFindText` | 🟡 | Kept in memory inside the app, not on the OS clipboard. |
 | `clipboard.readHTML` | ✅ | [native, arboard] Async (synchronous for Electron < 45). |
 | `clipboard.readRTF/writeRTF/*Bookmark`, `selection` | 🚫 | |
-| `Menu.buildFromTemplate`, `setApplicationMenu`, `getApplicationMenu`, `popup({ callback })`, `append`, `insert`, `getMenuItemById`, `menu-will-show/close` | ✅ | [`@tauri-apps/api/menu`] Built lazily. |
+| `Menu.buildFromTemplate`, `setApplicationMenu`, `getApplicationMenu`, `popup({ callback })`, `append`, `insert`, `getMenuItemById`, `menu-will-show/close` | ✅ | [`@tauri-apps/api/menu`] Built lazily. Electron's default menu (File, Edit, View with reload / devtools / zoom, Window, Help with Electron's links while not packaged; the app menu on macOS) is installed at start-up unless the main script set a menu or `null` first. |
 | `MenuItem` (`normal`, `separator`, `submenu`, `checkbox`, `radio`, `click`, `accelerator`, `enabled`, `visible`, `checked`, `label`, `id`, `icon`) | ✅ | `enabled`/`checked`/`label` changes update the native item. `icon` (a NativeImage or a path) on normal items [Tauri `IconMenuItem`]; `sublabel` and `toolTip` are kept, not shown. |
 | Menu `role`s | 🟡 | Native on all platforms: `cut`, `copy`, `paste`, `selectAll`, `about`. Native on macOS, emulated elsewhere: `undo`, `redo`, `minimize`, `close`, `quit`. Emulated: `reload`, `forceReload`, `toggleDevTools`, `zoomIn/Out`, `resetZoom`, `togglefullscreen`, `zoom`, `delete`. Submenu roles `appMenu`, `fileMenu`, `editMenu`, `viewMenu`, `windowMenu` expand to defaults. |
 | `Menu.sendActionToFirstResponder` | ⚪ | |
 | `Tray` | ✅ | [`TrayIcon`] `setImage`, `setToolTip`, `setTitle`, `setContextMenu`, `destroy`, events `click`, `right-click`, `middle-click`, `double-click`, `mouse-enter/leave/move`. Click events are not delivered on Linux (Tauri limitation). |
 | `Notification` | 🟡 | [`plugin-notification`, native] `title`, `subtitle` (prepended to the body), `body`, `silent`, `icon` (a path or icon name), `actions` (buttons); events `show`, `failed`, `click`, `action` (button index) on Linux, Windows and macOS, `close` on Linux (and when `close()` is called). `close()` removes it from the screen on Linux only. `reply` is never emitted (`hasReply` is accepted). Windows reports clicks only while the toast is on screen; macOS shows several buttons in an "Options" menu. Without tauri-plugin-electron: `show` / `failed` only. |
+| `new Notification()` in renderer pages (web API) | ✅ | Granted without asking, as in Electron; shown by the main process's `Notification` over IPC (renderer windows have no notification permission). `show`, `click` (also focuses the window), `close`, `error`; `close()`. `icon` URLs relative to the page are dropped. |
 | `nativeTheme` | ✅ | `shouldUseDarkColors`, `themeSource`, `updated`. |
 | `screen` | 🟡 | Cached `getPrimaryDisplay`, `getAllDisplays`, `getDisplayNearestPoint`, `getDisplayMatching`; `display-added/removed/metrics-changed` by polling every 2 s while listened to; `getCursorScreenPoint` is synchronous [native, over the bridge]. |
 | `globalShortcut` | ✅ | [`plugin-global-shortcut`] `register` returns `true` optimistically; failures are logged and unregister the key. `setSuspended(true)` stops the callbacks; the keys stay registered with the system meanwhile (Electron hands them back to other applications). |

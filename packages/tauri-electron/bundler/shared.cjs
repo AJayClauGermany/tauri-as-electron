@@ -781,7 +781,52 @@ function rewriteWorkerUrls(code, file, root) {
     })
 }
 
+// --- Content-Security-Policy of the app's pages -------------------------------------------
+
+/**
+ * The connections tauri-electron's runtime makes from every page: Tauri's IPC and the
+ * synchronous bridge of tauri-plugin-electron (window config, sendSync, sync dialogs, …).
+ * `ipc:` / `tauri-electron:` on Linux and macOS, `http://<scheme>.localhost` on Windows.
+ */
+const RUNTIME_CONNECT_SOURCES = ['ipc:', 'http://ipc.localhost', 'tauri-electron:', 'http://tauri-electron.localhost']
+const CSP_META = /<meta\b(?=[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy\b)[^>]*>/gi
+const CSP_CONTENT = /(\bcontent\s*=\s*)(["'])([\s\S]*?)\2/i
+
+/**
+ * Electron's tutorial puts `<meta http-equiv="Content-Security-Policy" content="default-src
+ * 'self'; script-src 'self'">` in every page. In Tauri that also blocks the IPC and bridge
+ * schemes (they are not 'self'): add them to `connect-src`, as Tauri does to the CSP it manages.
+ */
+function allowRuntimeInCsp(html) {
+  return html.replace(CSP_META, (meta) =>
+    meta.replace(CSP_CONTENT, (_match, prefix, quote, content) => `${prefix}${quote}${allowRuntimeInPolicy(content)}${quote}`),
+  )
+}
+
+function allowRuntimeInPolicy(policy) {
+  const directives = policy.split(';').map((d) => d.trim()).filter(Boolean)
+  const find = (name) => directives.findIndex((d) => d.split(/\s+/)[0].toLowerCase() === name)
+  const extend = (sources) => {
+    const kept = sources.filter((source) => source !== "'none'")
+    return [...kept, ...RUNTIME_CONNECT_SOURCES.filter((source) => !kept.includes(source))]
+  }
+  const connect = find('connect-src')
+  const fallback = find('default-src')
+  if (connect >= 0) {
+    const [name, ...sources] = directives[connect].split(/\s+/)
+    directives[connect] = [name, ...extend(sources)].join(' ')
+  } else if (fallback >= 0) {
+    directives.push(['connect-src', ...extend(directives[fallback].split(/\s+/).slice(1))].join(' '))
+  } else {
+    return policy
+  }
+  return directives.join('; ')
+}
+
 module.exports = {
+  allowRuntimeInCsp,
+  allowRuntimeInPolicy,
+  RUNTIME_CONNECT_SOURCES,
   scanSources,
   lazySourceScan,
   NODE_BUILTINS,

@@ -5,7 +5,9 @@ A ranked checklist for the next work sessions, built from the
 **apps unblocked ÷ effort**: wave A first (small items that unlock the
 helper packages most apps load at startup), then wave B (one session each,
 broad reach), then wave C (structural, several sessions each), then wave D
-(the long tail: what was left after C, and the main process's environment). Tick items
+(the long tail: what was left after C, and the main process's environment),
+then wave E (what Electron's own tutorials, fiddles and starter templates
+rely on). Tick items
 off here when they land, and update [API-COVERAGE.md](API-COVERAGE.md) and
 the kitchen sink in the same change.
 
@@ -325,6 +327,182 @@ code runs into it, over the work.
   *Done: aliased to a WebSocket client and server on the `net` / `tls` /
   `http` shims (`src/native/ws.js`); see API-COVERAGE.md.*
 
+## Wave E: Electron's own docs
+
+Waves A to D came from what existing apps use. Wave E comes from what Electron
+teaches: its tutorial, its 34 official fiddles, and the starter templates the
+docs point to ([ELECTRON-DOCS.md](ELECTRON-DOCS.md) has the method and the
+result for each fiddle). The goal is that someone who learned Electron from
+its docs can alias `electron` and keep going. Items are ranked by how many
+tutorial readers hit them, over the work. **Docs** names the tutorial pages or
+fiddles that depend on the item.
+
+- [x] **E1. Electron's recommended Content-Security-Policy.** The tutorial's
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'self';
+  script-src 'self'">` blocked the synchronous bridge and Tauri's IPC scheme.
+  Pages with it lost their window config: overlay controls, `sendSync`, and
+  the sandbox and context-isolation flags. *Docs: tutorial parts 2 and 3,
+  security, every fiddle.* Effort S.
+  *Done: both bundler plugins add `ipc:` / `tauri-electron:` (and Windows'
+  `http://<scheme>.localhost`) to `connect-src` in the pages' CSP `<meta>`,
+  falling back to `default-src`'s sources as the browser would.
+  `webContents.executeJavaScript()`, which the bootstrap runs with `eval`, falls
+  back to native evaluation (`view_eval`, not subject to page CSP) when the
+  page refuses `eval`, as Electron's is not subject to it.*
+- [x] **E2. CommonJS and Electron helper packages in `tauri dev`.** Builds
+  bundled `require('./menu')` and `require('some-package')`; the dev server
+  did not, so they threw. Packages that `require('electron')` got their own
+  copy of tauri-electron when Vite pre-bundled them, and the first dev run
+  reloaded with `require is not defined`. *Docs: tutorial parts 4 to 6
+  (`require('update-electron-app')()`), performance, Forge's templates
+  (`require('electron-squirrel-startup')`).* Effort M.
+  *Done (Vite plugin, dev only): static requires of project files, packages
+  and JSON become imports with Node's `require()` result. Files that assign
+  `module.exports` / `exports.x` become ES modules. Vite's optimizer keeps
+  `electron`, `@electron/remote`, the native-module shims and the
+  main-process built-ins (`fs`, `child_process`, `net`, …) external, so they
+  reach the one runtime. tauri-electron's own dependencies are pre-bundled
+  up front. Requires that do not resolve stay runtime calls (optional
+  dependencies in `try`).*
+- [x] **E3. The starter templates.** Forge's Vite templates and
+  electron-vite point `package.json#main` at build output
+  (`.vite/build/main.cjs`, `out/main/index.js`), so `--into` wrote an
+  `electron-main.html` that loaded nothing. *Docs: tutorial part 1
+  (`create-electron-app`), Forge.* Effort M.
+  *Done: `--into` reads `@electron-forge/plugin-vite`'s entries and renderer
+  names from `forge.config.*`. The Vite plugin's `forge` option defines
+  `<NAME>_VITE_DEV_SERVER_URL` (the app's origin in dev, `undefined` in a
+  build, as in Forge) and `<NAME>_VITE_NAME`, and maps
+  `loadFile('…/renderer/<name>/index.html')` to the page. For electron-vite,
+  `--into` uses `src/main`, `src/preload` and `src/renderer/index.html` and
+  the `renderer` section of `electron.vite.config.*`. `?asset` imports become
+  the file's URL in the app.*
+- [x] **E4. Electron's default menu and the menu bar.** Without
+  `Menu.setApplicationMenu`, Electron shows File / Edit / View / Window / Help,
+  with reload, devtools and zoom shortcuts. tauri-electron showed nothing.
+  *Docs: application-menu, keyboard-shortcuts, every fiddle that sets no
+  menu.* Effort S.
+  *Done: installed at start-up unless the main script set a menu (or
+  `null`) first. Frameless windows (`frame: false`, or a hidden title bar
+  on Windows and Linux) show no menu bar, and `autoHideMenuBar` survives
+  `show()` (GTK showed the bar again).*
+- [x] **E5. Small fixes the fiddles and templates ran into.**
+  `openDevTools()` right after `new BrowserWindow()` (Forge's templates);
+  `app.getPath()` before `ready` (electron-store's constructor; a
+  synchronous `paths` route on the bridge); the web `Notification` in
+  renderer windows (shown by the main process over IPC); a false
+  "single-instance is off" warning at the top of the main script;
+  `setProgressBar`'s `mode`; `global` in preloads; a `<script src>` to a
+  missing file failing the build (Electron's first-app fiddle has one); and
+  a dev server that refused tauri-electron's files when it sits outside the
+  project (`--local`, `npm link`). Effort S.
+- [ ] **E6. Remote pages in a `BrowserWindow`.** A window that loads
+  `https://…` (four of the title-bar fiddles, `screen/fit-screen`) gets no
+  bootstrap. So it has no drawn window controls, no drag regions,
+  `executeJavaScript` / `insertCSS` never settle, and `reload()` and
+  navigation history do nothing. *Docs: window-customization,
+  custom-title-bar, navigation-history, web-contents.* Effort M.
+  *Building block: the `view_eval` / `view_navigate` commands views already
+  use (`views.rs`); the controls need either native buttons or window
+  permissions for remote origins.*
+- [ ] **E7. The title-bar safe area.** `env(titlebar-area-x|y|width|height)`
+  falls back to its defaults (WebKit has no `env()` for it), and
+  `navigator.windowControlsOverlay` on WebView2 is probably Chromium's own,
+  inactive object. *Docs: custom-title-bar (`safe-area` fiddle).* Effort S.
+  *Building block: the bootstrap already reads the pages' stylesheets for
+  drag regions. Rewrite `env(titlebar-area-*)` to the `--titlebar-area-*`
+  variables there, and replace an inactive `windowControlsOverlay`.*
+- [ ] **E8. `windowStatePersistence`.** Electron's built-in (experimental)
+  window state: `name` + `windowStatePersistence: true`,
+  `BaseWindow.clearPersistedState(name)`, `'persisted-state-restored'`.
+  *Docs: window-state-persistence.* Effort S–M.
+  *Building block: bounds and maximized / fullscreen state saved per `name`
+  under `userData` on `resized` / `moved` / `close`, and checked against
+  `screen.getAllDisplays()` on restore (or tauri-plugin-window-state, keyed
+  by name).*
+- [ ] **E9. Cancelling a close from the page.** `window.onbeforeunload =
+  (e) => { e.returnValue = false }` and `webContents` `will-prevent-unload`.
+  This is the "unsaved changes" pattern. *Docs: browser-window (`close`
+  event).* Effort S–M.
+  *Building block: on a close request, the bootstrap runs `beforeunload` in
+  the page and the window stays open if it was cancelled.*
+- [ ] **E10. Debugging the main process.** There is no `--inspect`. The
+  hidden `electron-main` window's devtools are the debugger, but nothing
+  opens them or says so. *Docs: debugging-main-process,
+  application-debugging, debugging-vscode.* Effort S.
+  *Building block: `TAURI_ELECTRON_INSPECT=1` (or `--inspect` in `argv`)
+  opens `electron-main`'s devtools at start-up (`open_devtools`), `-brk`
+  adds a `debugger` statement before the main script; document it in
+  MIGRATING.*
+- [ ] **E11. `process.versions` in preloads.** Tutorial part 3, Forge's and
+  electron-vite's starter pages print `process.versions.chrome / node /
+  electron`, and all three are `undefined` in a sandboxed preload. Leaving out
+  `electron` is deliberate (it is how apps detect the runtime). Decide whether
+  `chrome` / `node` / `electron` get values (the webview engine's version, the
+  Node API level the shims follow, the `electron` version in `package.json`).
+  The cost is that `process.versions.electron` would then no longer tell the
+  runtimes apart. *Docs: tutorial-preload, quick-start.* Effort S (decision
+  first).
+- [ ] **E12. Files in and out of the window.** `webContents.startDrag` does
+  nothing, and dropped `File` objects are empty (`webUtils.getPathForFile`
+  works; `file.text()` and `FileReader` read nothing). *Docs:
+  native-file-drag-drop.* Effort M.
+  *Building block: CrabNebula's `drag` crate for dragging out (not an official
+  plugin), and reading dropped files' contents through the `node-fs`
+  bridge.*
+- [ ] **E13. Menu fidelity.** Ignored: `before` / `after` /
+  `beforeGroupContaining` / `afterGroupContaining`, setting `visible` after
+  building, and hidden items' accelerators (Electron keeps them working).
+  Accelerators muda cannot parse (`Shift+!`, `numdiv`, …) are dropped without
+  a warning. On macOS the `window` and `help` roles are not the system's, and
+  there is no `recentDocuments` role. *Docs: menus, application-menu,
+  keyboard-shortcuts, recent-documents.* Effort M.
+- [ ] **E14. Updates and publishing.** Tutorial part 6 (`update-electron-app`,
+  update.electronjs.org, Forge's GitHub publisher) has no direct equivalent:
+  Tauri's updater wants signed artifacts and a `latest.json`. *Docs:
+  tutorial part 6, updates.* Effort M.
+  *Building block: an `update-electron-app` alias that reads the `repository`
+  and checks a GitHub release's `latest.json` (tauri-action publishes one)
+  through `autoUpdater`, `setFeedURL({ url })` at runtime (the Rust updater
+  builder takes endpoints), and a publishing guide.*
+- [ ] **E15. Testing.** Playwright's `_electron.launch` and
+  `wdio-electron-service` cannot drive a Tauri app. *Docs: automated-testing,
+  testing-on-headless-ci.* Effort S (docs).
+  *Building block: tauri-driver with WebdriverIO (Linux and Windows), plus
+  `xvfb-run`, which the docs already use for CI.*
+- [ ] **E16. `setIgnoreMouseEvents(true, { forward: true })`.** `forward` is
+  dropped, so the tutorial's pattern (stop ignoring on `mouseenter`) leaves
+  the window click-through for good. *Docs: custom-window-interactions.*
+  Effort M.
+  *Building block: poll the cursor (`getCursorScreenPoint`) while ignoring,
+  and synthesize mouse moves for the element under it.*
+- [ ] **E17. macOS items the tutorials show.** Transparent windows need
+  `macOSPrivateApi` in `tauri.conf.json` (the template does not set it, and
+  `vibrancy` does not turn on transparency). Also missing: `app.dock.setMenu`,
+  `dock.bounce` / `setIcon`, `setRepresentedFilename` /
+  `setDocumentEdited`, and the window and help menus. *Docs: macos-dock,
+  represented-file, custom-window-styles.* Effort M (needs a Mac).
+- [ ] **E18. `render-process-gone`.** Electron's crash-recovery pattern
+  ("reload after a crash") never fires. *Docs: crash-reporting.* Effort M.
+  *Building block: WebKitGTK's `web-process-terminated`, WebView2's
+  `ProcessFailed`. macOS is harder: wry owns the navigation delegate.*
+- [ ] **E19. Per-window preloads.** Every preload runs in every window, so
+  message-ports' `preloadMain.js` / `preloadSecondary.js` both run in both.
+  *Docs: message-ports, process-model.* Effort L (design: the page needs to
+  know its preload synchronously, before its scripts run).
+- [ ] **E20. `nodeIntegrationInWorker`.** *Docs: multithreading.* Effort M
+  (the `worker_threads` worker runtime, started for `new Worker()` in those
+  windows).
+- [ ] **E21. `window.open`.** It returns `null`, and in remote pages it skips
+  `setWindowOpenHandler`. *Docs: web-embeds, security (#14).* Effort M–L
+  (tauri 2.12's `on_new_window` for remote pages; a real window object
+  needs `NewWindowResponse::Create`).
+- [ ] **E22. Windows taskbar extras.** `setThumbarButtons`,
+  `app.setUserTasks` / `setJumpList`. *Docs: windows-taskbar.* Effort L
+  (`ITaskbarList3`, `ICustomDestinationList`).
+
+Spell checking (*Docs: spellchecker*) is already listed below.
+
 ## What is left
 
 Nothing below is small. Each needs a decision first (which platforms, or
@@ -373,6 +551,6 @@ or there is no Tauri equivalent:
 ## Already done
 
 Everything [TARGET-APPS.md](TARGET-APPS.md) lists as ✅, Node layers 1–4
-([NODE-COMPAT-PLAN.md](NODE-COMPAT-PLAN.md)), and waves A, B, C and D above
-(C7 in part). Of the 118 Electron APIs that at least 10 of the 30 apps use,
+([NODE-COMPAT-PLAN.md](NODE-COMPAT-PLAN.md)), waves A, B, C and D above
+(C7 in part), and E1–E5. Of the 118 Electron APIs that at least 10 of the 30 apps use,
 106 worked before wave C.
