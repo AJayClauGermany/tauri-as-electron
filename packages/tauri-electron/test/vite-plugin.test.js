@@ -102,6 +102,7 @@ describe('page injection', () => {
     expect(dev.load(dev.resolveId('virtual:tauri-electron/console'))).toContain('__tauri-electron/log')
     const { lines, app } = mainEntry(dev)
     expect(lines).toEqual([
+      "import 'tauri-electron/inspect'",
       "import 'tauri-electron/node'",
       "import { installRequire } from 'tauri-electron/require'",
       'installRequire({ moduleGlobals: true })',
@@ -129,7 +130,7 @@ describe('page injection', () => {
     // The main page still gets fs & co. and the Buffer global, without require().
     const main = p.transformIndexHtml.handler(html, { filename: `${process.cwd()}/electron-main.html` }).tags
     expect(main.map((t) => t.attrs.src)).toEqual(['virtual:tauri-electron/main'])
-    expect(mainEntry(p).lines).toEqual(["import 'tauri-electron/node'", "import { applyAppVersions } from 'tauri-electron/process'", 'applyAppVersions({})'])
+    expect(mainEntry(p).lines).toEqual(["import 'tauri-electron/inspect'", "import 'tauri-electron/node'", "import { applyAppVersions } from 'tauri-electron/process'", 'applyAppVersions({})'])
   })
 })
 

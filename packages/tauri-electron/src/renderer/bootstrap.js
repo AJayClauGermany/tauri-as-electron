@@ -24,11 +24,16 @@ import { BEFORE_INPUT_CHANNEL } from '../internal/channels.js'
 import { windowConfig } from './window-config.js'
 import { postToMain, rendererReady, commandHandlers } from './ipc-renderer.js'
 import { registerFilePath } from './web-utils.js'
+import { withContents } from './dropped-files.js'
+import { createMouseForwarder } from './forward-mouse.js'
+import { createOpenedWindowProxy, createOpenerProxy, deliverWindowMessage } from './window-proxy.js'
 import { installWindowControls } from './window-controls.js'
 import { installWebviewTag } from './webview-tag.js'
 import { installDesktopCapture, DESKTOP_CAPTURE_CHANNEL } from './display-media.js'
 import { ipcRenderer } from './ipc-renderer.js'
 import { installWebNotification } from './web-notification.js'
+import { rewriteStyleElement, rewriteLinkedSheet } from './titlebar-env.js'
+import { runBeforeUnload } from './before-unload.js'
 
 installProcessShim()
 // Electron's sandboxed preloads get `global` (an alias of globalThis) besides require and process.
@@ -86,13 +91,31 @@ function absolute(url) {
   }
 }
 
-function requestWindow(url, frameName = '', features = '', disposition) {
+function requestWindow(url, frameName = '', features = '', disposition, proxyId) {
   lifecycle('window-open', {
     url: absolute(url),
     frameName,
     features,
     disposition: disposition ?? (features ? 'new-window' : 'foreground-tab'),
+    ...(proxyId ? { proxyId } : {}),
   })
+}
+
+/** Windows this page opened (window.open), by id: their WindowProxy objects. */
+const openedWindows = new Map()
+let nextOpened = 1
+const openedAction = (action, data) => lifecycle('opened-window', { action, ...data })
+commandHandlers['opened-window-state'] = ({ id, closed }) => {
+  const opened = openedWindows.get(id)
+  if (!opened) return
+  if (closed) {
+    opened.state.closed = true
+    openedWindows.delete(id)
+  }
+}
+commandHandlers['window-message'] = (data) => {
+  const source = data.fromOpener ? window.opener : openedWindows.get(data.fromId)?.proxy ?? null
+  deliverWindowMessage(window, data, source)
 }
 
 function trackNavigation() {
@@ -104,8 +127,14 @@ function trackNavigation() {
       location.href = absolute(url)
       return window
     }
-    requestWindow(url, target === '_blank' ? '' : String(target ?? ''), String(features ?? ''))
-    return null
+    // Like a cross-origin WindowProxy (./window-proxy.js); `noopener` gives null, as in browsers.
+    const noopener = /(^|,)\s*no(opener|referrer)\s*(=\s*(yes|1|true))?\s*(,|$)/i.test(String(features ?? ''))
+    const id = noopener ? 0 : nextOpened++
+    requestWindow(url, target === '_blank' ? '' : String(target ?? ''), String(features ?? ''), undefined, id || undefined)
+    if (noopener) return null
+    const opened = createOpenedWindowProxy(id, absolute(url), openedAction)
+    openedWindows.set(id, opened)
+    return opened.proxy
   }
 
   const onLinkClick = (event) => {
@@ -404,6 +433,19 @@ commandHandlers['stop-find'] = ({ action }) => {
 }
 
 commandHandlers['history-go'] = ({ offset }) => history.go(offset)
+// setIgnoreMouseEvents(true, { forward: true }): the pointer's moves while the window ignores the mouse.
+let forwardMouse = null
+commandHandlers['forward-mouse'] = (data) => (forwardMouse ??= createMouseForwarder())(data)
+// The window is about to close: may the page keep it open (beforeunload)?
+commandHandlers['before-unload'] = ({ id }) => {
+  let cancelled = false
+  try {
+    cancelled = runBeforeUnload()
+  } catch (error) {
+    report('beforeunload')(error)
+  }
+  lifecycle('before-unload-result', { id, cancelled })
+}
 commandHandlers.stop = () => window.stop()
 commandHandlers.subscribe = ({ events }) => {
   subscribed.clear()
@@ -439,12 +481,15 @@ function scanStyles() {
     if (scannedSheets.has(style)) continue
     scannedSheets.add(style)
     scanCss(style.textContent ?? '')
+    // env(titlebar-area-*) → the --titlebar-area-* variables (WebKit has no such env()).
+    rewriteStyleElement(style)
   }
   for (const link of document.querySelectorAll('link[rel~="stylesheet"][href]')) {
     const href = link.href
     if (fetchedHrefs.has(href) || !href.startsWith(location.origin)) continue
     fetchedHrefs.add(href)
     fetch(href).then((r) => r.text()).then(scanCss).catch(() => {})
+    rewriteLinkedSheet(link)
   }
 }
 
@@ -496,7 +541,9 @@ function trackDragRegions() {
 /**
  * Tauri delivers dropped files natively (with paths). Re-dispatch them as the
  * HTML5 drag events Electron pages expect; `webUtils.getPathForFile(file)`
- * returns the real path. The File objects carry names, not contents.
+ * returns the real path. The drop's File objects carry the files' contents
+ * (dragenter / dragover only names, as their contents are not readable there
+ * in browsers either).
  */
 function trackFileDrops() {
   let files = []
@@ -535,12 +582,18 @@ function trackFileDrops() {
         fire('dragover', payload.position, target)
         break
       }
-      case 'drop':
-        if (payload.paths?.length && !files.length) files = payload.paths.map((p) => registerFilePath(new File([], basename(p)), p))
-        fire('drop', payload.position)
-        files = []
+      case 'drop': {
+        const paths = payload.paths ?? []
+        const position = payload.position
+        // The File objects of the drop carry the files' contents (read through tauri-plugin-electron).
+        withContents(paths).then((dropped) => {
+          files = dropped
+          fire('drop', position)
+          files = []
+        })
         lastTarget = null
         break
+      }
       case 'leave':
         if (lastTarget) fire('dragleave', { x: 0, y: 0 }, lastTarget)
         files = []
@@ -551,6 +604,8 @@ function trackFileDrops() {
 }
 
 if (isRenderer) {
+  // Pages with the bootstrap draw their own window chrome (./remote-chrome.js stays out).
+  Object.defineProperty(window, '__TAURI_ELECTRON_BOOTSTRAP__', { value: true, configurable: true })
   const config = windowConfig()
   if (config) {
     applyProcessInfo(config, {
@@ -560,6 +615,14 @@ if (isRenderer) {
     })
   } else {
     installProcessShim().type = 'renderer'
+  }
+  // Opened with window.open() by a page that keeps a WindowProxy for it.
+  if (config?.opener) {
+    try {
+      Object.defineProperty(window, 'opener', { value: createOpenerProxy(openedAction), configurable: true, writable: true })
+    } catch {
+      /* not redefinable */
+    }
   }
   trackLifecycle()
   trackNavigation()

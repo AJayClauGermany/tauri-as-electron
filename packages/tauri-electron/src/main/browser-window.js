@@ -21,7 +21,7 @@ import { TO_RENDERER, deferred, report, warnOnce, NotImplementedError, deseriali
 import { encode, decode } from '../internal/serialize.js'
 import { native, hasNativePlugin, processInfo } from '../internal/native.js'
 import { platform } from '../process.js'
-import { toProjectPath } from '../internal/app-files.js'
+import { toProjectPath, resolveAppPath } from '../internal/app-files.js'
 import { resolveImage } from './native-image.js'
 import { IpcMain } from './ipc-main.js'
 import { transferPorts, closePortsAt } from './message-ports.js'
@@ -31,6 +31,11 @@ import { createWebviewWindow } from './native-window.js'
 import { downloadURL } from './downloads.js'
 import { printToPDF, capturePage } from './capture.js'
 import { trustedOriginOf, registerTrustedRenderer, trustedRendererRegistered } from './trusted-origins.js'
+import { remoteChromeScript } from '../renderer/remote-chrome.js'
+import { runBeforeUnload } from '../renderer/before-unload.js'
+import { originOf } from '../renderer/window-proxy.js'
+import { setUpPersistence, clearPersistedState } from './window-state.js'
+import { screen } from './screen.js'
 
 const windows = new Map()
 
@@ -181,7 +186,7 @@ class NavigationHistory {
   goToOffset(offset) {
     if (!offset || !this.canGoToOffset(offset)) return
     this._pendingOffset = offset
-    this._contents._command('history-go', { offset })
+    this._contents._pageCommand('history-go', { offset }, `history.go(${Number(offset)})`)
   }
 }
 
@@ -406,6 +411,20 @@ export class WebContents extends EventEmitter {
     this._postWhenAlive({ type: 'command', name, ...data })
   }
 
+  /** Whether the page shown now has no renderer bootstrap (a remote or blank page): it is driven from Rust. */
+  _withoutBootstrap() {
+    return !this._alive && hasNativePlugin() && Boolean(this._win._native) && !this._win._creating && !this._win._hasBootstrap(this._url)
+  }
+
+  /** A command for the page: through the bootstrap, or as `script` evaluated natively in a page without it. */
+  _pageCommand(name, data, script) {
+    if (this._withoutBootstrap()) {
+      import('./views.js').then(({ evaluateNatively }) => evaluateNatively(this, script)).catch(report(name))
+      return
+    }
+    this._command(name, data)
+  }
+
   _sendSubscriptions() {
     this._post({ type: 'command', name: 'subscribe', events: [...this._subscriptions] })
   }
@@ -462,6 +481,13 @@ export class WebContents extends EventEmitter {
       case 'unload':
         this._alive = false
         break
+      case 'before-unload-result': {
+        const pending = this._pending.get(data.id)
+        if (!pending) return
+        this._pending.delete(data.id)
+        pending.resolve(Boolean(data.cancelled))
+        break
+      }
       case 'exec-result': {
         const pending = this._pending.get(data.id)
         if (!pending) return
@@ -484,6 +510,9 @@ export class WebContents extends EventEmitter {
       }
       case 'window-open':
         this._onWindowOpen(data)
+        break
+      case 'opened-window':
+        this._onOpenedWindow(data)
         break
       case 'context-menu':
         this.emit('context-menu', createEvent(), { ...data, frame: this.mainFrame, pageURL: data.pageURL ?? this._url })
@@ -535,6 +564,7 @@ export class WebContents extends EventEmitter {
   /** Page loads reported by tauri-plugin-electron (every page, including remote ones). */
   _onPageLoad(kind, url) {
     if (kind === 'started') {
+      this._crashed = false
       // A new load: whatever failed before is over (its error page may never have loaded).
       if (this._failedLoad !== undefined && this._failedLoad !== url) this._failedLoad = undefined
       this._loading = true
@@ -565,7 +595,30 @@ export class WebContents extends EventEmitter {
     this.emit('did-stop-loading', createEvent())
   }
 
+  /** What a page does with the WindowProxy of a window it opened, or with its `window.opener`. */
+  _onOpenedWindow({ action, id, url, message, targetOrigin }) {
+    const origin = originOf(this._url)
+    if (action === 'opener-post' || action === 'opener-focus') {
+      const opener = this._win._openerContents
+      if (!opener || opener.isDestroyed()) return
+      if (action === 'opener-focus') opener.focus()
+      else opener._command('window-message', { message, targetOrigin, origin, fromId: this._win._openerProxyId })
+      return
+    }
+    const child = this._openedWindows?.get(id)
+    if (!child || child.isDestroyed()) return
+    if (action === 'close') child.close()
+    else if (action === 'focus') child.focus()
+    else if (action === 'navigate') child.loadURL(new URL(String(url), this._url || location.href).href).catch(() => {})
+    else if (action === 'post') child.webContents._command('window-message', { message, targetOrigin, origin, fromOpener: true })
+  }
+
   _onWindowOpen(data) {
+    const proxyId = data.proxyId
+    // The page holds a WindowProxy: tell it when the window is gone (or was never opened).
+    const closed = () => {
+      if (proxyId && !this.isDestroyed()) this._command('opened-window-state', { id: proxyId, closed: true })
+    }
     const details = {
       url: data.url,
       frameName: data.frameName ?? '',
@@ -580,10 +633,14 @@ export class WebContents extends EventEmitter {
         result = this._windowOpenHandler(details) ?? { action: 'deny' }
       } catch (error) {
         report('setWindowOpenHandler handler')(error)
+        closed()
         return
       }
     }
-    if (result.action !== 'allow') return
+    if (result.action !== 'allow') {
+      closed()
+      return
+    }
     // Like Electron, the child inherits the opener's webPreferences.
     const options = {
       ...parseWindowFeatures(details.features),
@@ -592,6 +649,22 @@ export class WebContents extends EventEmitter {
     options.webPreferences = { ...this._win._options.webPreferences, ...options.webPreferences }
     const child = new BrowserWindow(options)
     child.webContents.opener = this.mainFrame
+    // Electron closes child windows with their opener unless `outlivesOpener: true`.
+    if (!result.outlivesOpener) {
+      const closeChild = () => child.isDestroyed() || child.close()
+      this.once('destroyed', closeChild)
+      child.once('closed', () => this.removeListener('destroyed', closeChild))
+    }
+    if (proxyId) {
+      // The opened page gets `window.opener` (../renderer/window-proxy.js).
+      child._openerContents = this
+      child._openerProxyId = proxyId
+      ;(this._openedWindows ??= new Map()).set(proxyId, child)
+      child.once('closed', () => {
+        this._openedWindows?.delete(proxyId)
+        closed()
+      })
+    }
     let url = details.url
     try {
       url = new URL(details.url, this._url || location.href).href
@@ -620,6 +693,8 @@ export class WebContents extends EventEmitter {
   /** Runs `code` in the page and resolves with the (structured-cloneable) result. */
   executeJavaScript(code, _userGesture) {
     if (this.isDestroyed()) return Promise.reject(new Error('Object has been destroyed'))
+    // Remote pages have no bootstrap to run it: evaluate natively, once the page has loaded.
+    if (this._withoutBootstrap()) return this._afterLoad().then(() => import('./views.js')).then(({ evaluateInView }) => evaluateInView(this, code))
     const id = this._nextRequest++
     const { promise, resolve, reject } = deferred()
     this._pending.set(id, { resolve, reject })
@@ -648,6 +723,8 @@ export class WebContents extends EventEmitter {
     if (this._alive) {
       this._alive = false
       this._post({ type: 'command', name: 'reload' })
+    } else if (this._crashed || this._withoutBootstrap()) {
+      native('view_navigate', { label: this._label, reload: true }).catch(report('reload'))
     }
   }
 
@@ -656,7 +733,70 @@ export class WebContents extends EventEmitter {
   }
 
   stop() {
-    this._command('stop')
+    this._pageCommand('stop', {}, 'window.stop()')
+  }
+
+  /**
+   * Before the window closes, the page's `beforeunload` handlers run; when
+   * they cancel, `will-prevent-unload` is emitted and the window stays open
+   * unless a listener calls `preventDefault()` (Electron's behaviour, without
+   * a dialog). Resolves with true when the close is cancelled.
+   */
+  async _beforeUnloadCancelled() {
+    let cancelled = false
+    try {
+      if (this._alive) {
+        const id = this._nextRequest++
+        const { promise, resolve, reject } = deferred()
+        this._pending.set(id, { resolve, reject })
+        this._post({ type: 'command', name: 'before-unload', id })
+        // A page that does not answer (busy, or gone) does not keep its window open.
+        const timeout = new Promise((resolve) => setTimeout(() => resolve(false), 1000))
+        cancelled = await Promise.race([promise, timeout])
+        this._pending.delete(id)
+      } else if (this._withoutBootstrap() && !this._crashed) {
+        const { evaluateNatively } = await import('./views.js')
+        const timeout = new Promise((resolve) => setTimeout(() => resolve(false), 1000))
+        cancelled = await Promise.race([evaluateNatively(this, `(${runBeforeUnload})()`), timeout])
+      }
+    } catch {
+      cancelled = false
+    }
+    if (cancelled !== true) return false
+    const event = createEvent()
+    this.emit('will-prevent-unload', event)
+    return !event.defaultPrevented
+  }
+
+  /** The page's web process ended (`event: 'gone'`) or hangs (`'unresponsive'`), from tauri-plugin-electron. */
+  _onRenderProcess(event, details = {}) {
+    if (event === 'unresponsive') {
+      this._win.emit?.('unresponsive', createEvent())
+      this.emit('unresponsive', createEvent())
+      return
+    }
+    if (event !== 'gone' || this.isDestroyed()) return
+    this._crashed = true
+    this._loading = false
+    // What waited for this page (executeJavaScript) fails; messages wait for the reloaded page.
+    this._pageEnded(this._label, { keepQueue: true })
+    const info = { reason: details.reason ?? 'crashed', exitCode: details.exitCode ?? -1 }
+    this.emit('render-process-gone', createEvent(), info)
+    bus.emit('render-process-gone', this, info)
+  }
+
+  /** Resolves once the page that is loading now (if any) has loaded. */
+  _afterLoad() {
+    if (!this._loading) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = () => {
+        this.removeListener('did-stop-loading', done)
+        this.removeListener('destroyed', done)
+        resolve()
+      }
+      this.on('did-stop-loading', done)
+      this.on('destroyed', done)
+    })
   }
 
   // Deprecated (Electron 32) aliases of navigationHistory.
@@ -694,10 +834,16 @@ export class WebContents extends EventEmitter {
   }
 
   isCrashed() {
-    return false
+    return Boolean(this._crashed)
   }
 
-  forcefullyCrashRenderer() {}
+  /** Ends the page's web process (Linux); 'render-process-gone' follows with reason 'killed'. */
+  forcefullyCrashRenderer() {
+    if (!hasNativePlugin() || this.isDestroyed()) return
+    native('crash_renderer', { label: this._label }).then((done) => {
+      if (!done) warnOnce('forcefullyCrashRenderer', 'webContents.forcefullyCrashRenderer() only works on Linux in tauri-electron.')
+    }, report('forcefullyCrashRenderer'))
+  }
 
   isFocused() {
     return this._win.isFocused()
@@ -949,7 +1095,22 @@ export class WebContents extends EventEmitter {
   setFrameRate() {}
   getFrameRate() { return 60 }
   invalidate() {}
-  startDrag() { warnOnce('startDrag', 'webContents.startDrag() is a no-op in tauri-electron.') }
+  /**
+   * Drags files out of the window (feature `start-drag` of
+   * tauri-plugin-electron). Call it from the page's `dragstart`, through IPC,
+   * as in Electron's native-file-drag-drop tutorial.
+   */
+  startDrag(item = {}) {
+    const files = Array.isArray(item.files) ? item.files : item.file ? [item.file] : []
+    if (!files.length) throw new TypeError("Must specify either 'file' or 'files' option")
+    if (item.icon === undefined || item.icon === null) throw new TypeError("Must specify non-empty 'icon' option")
+    if (!hasNativePlugin()) return warnOnce('startDrag', 'webContents.startDrag() needs tauri-plugin-electron.')
+    const label = this._label
+    resolveImage(item.icon)
+      .catch(() => null)
+      .then((icon) => native('start_drag', { label, files: files.map((file) => resolveAppPath(String(file)).path), icon: icon ? [...new Uint8Array(icon)] : null }))
+      .catch(report('webContents.startDrag'))
+  }
   beginFrameSubscription() { throw new NotImplementedError('webContents.beginFrameSubscription', { reason: 'unsupported' }) }
   endFrameSubscription() {}
   getMediaSourceId() { throw new NotImplementedError('webContents.getMediaSourceId', { reason: 'unsupported', hint: 'Sources cannot be chosen by the app: getUserMedia({ chromeMediaSource: \'desktop\' }) opens the webview\'s screen picker.' }) }
@@ -1090,6 +1251,8 @@ export class BrowserWindow extends EventEmitter {
       representedFilename: '',
       aspectRatio: 0,
     }
+    // `name` + `windowStatePersistence`: bounds and display mode from the last run (./window-state.js).
+    setUpPersistence(this)
     this.webContents = new WebContents(this)
     if (options.autoHideMenuBar) this.webContents._newListener('menu-bar-alt')
     windows.set(this.id, this)
@@ -1203,6 +1366,8 @@ export class BrowserWindow extends EventEmitter {
       versions: Object.fromEntries(['electron', 'chrome', 'tauri', 'webview'].filter((k) => globalThis.process?.versions?.[k]).map((k) => [k, globalThis.process.versions[k]])),
       // The page may use <webview> (./views.js, ../renderer/webview-tag.js).
       webviewTag: Boolean(prefs.webviewTag),
+      // Opened by window.open() from a page that holds its WindowProxy: `window.opener`.
+      opener: Boolean(this._openerContents),
     }
   }
 
@@ -1217,6 +1382,12 @@ export class BrowserWindow extends EventEmitter {
     if (isMac || !hidden || !o.titleBarOverlay) return null
     const overlay = o.titleBarOverlay === true ? {} : { ...o.titleBarOverlay }
     return { ...overlay, minimizable: this._state.minimizable, maximizable: this._state.maximizable, closable: this._state.closable }
+  }
+
+  /** Frameless (or a hidden title bar): pages drag the window by `-webkit-app-region`, as in Electron. */
+  _framelessChrome() {
+    const o = this._options
+    return o.frame === false || ['hidden', 'hiddenInset', 'customButtonsOnHover'].includes(o.titleBarStyle)
   }
 
   _createNative(url) {
@@ -1248,6 +1419,8 @@ export class BrowserWindow extends EventEmitter {
       proxyConfigured: Boolean(this._session?._proxyConfigured),
       // The session.webRequest events with a listener (http(s) requests of the page).
       webRequest: this._session?.webRequest?._events?.() ?? [],
+      // Frameless windows: drag regions and titleBarOverlay controls in remote pages too.
+      remoteChrome: this._framelessChrome() ? remoteChromeScript({ titleBarOverlay: this._titleBarOverlayConfig() }) : null,
     })
     const previous = this._native
     this._native = native
@@ -1298,11 +1471,12 @@ export class BrowserWindow extends EventEmitter {
       this.webContents.emit(focused ? 'focus' : 'blur')
       bus.emit(focused ? 'browser-window-focus' : 'browser-window-blur', this)
     })
-    native.onCloseRequested((tauriEvent) => {
+    native.onCloseRequested(async (tauriEvent) => {
       if (!isCurrent()) return
       const event = createEvent()
       this.emit('close', event)
-      if (event.defaultPrevented) {
+      // Then the page's beforeunload, which may keep the window open too ("unsaved changes").
+      if (event.defaultPrevented || (await this.webContents._beforeUnloadCancelled())) {
         tauriEvent.preventDefault()
         bus.emit('window-close-prevented', this)
       }
@@ -1429,10 +1603,13 @@ export class BrowserWindow extends EventEmitter {
     } else if (this.webContents._alive && this._hasBootstrap(url)) {
       this.webContents._alive = false
       this.webContents._post({ type: 'command', name: 'navigate', url: absoluteAppUrl(url) })
-    } else if (this._hasViews?.()) {
-      // Child views live in this native window (./views.js): navigate it in place.
+    } else if (this._hasViews?.() || (hasNativePlugin() && this._native && !this._creating)) {
+      // A page without the bootstrap (remote or blank) cannot navigate itself: Rust navigates the
+      // webview in place, which keeps its history (and the child views of ./views.js).
       this.webContents._alive = false
-      native('view_navigate', { label: this._label, url: absoluteAppUrl(toNativeSchemeUrl(url)) }).catch((error) => {
+      const label = this._label
+      const created = this._hasViews?.() ? Promise.resolve() : this._nativeReady.promise
+      created.then(() => native('view_navigate', { label, url: absoluteAppUrl(toNativeSchemeUrl(url)) })).catch((error) => {
         for (const waiter of this._loadWaiters.splice(0)) waiter.reject(error)
       })
     } else {
@@ -1823,8 +2000,41 @@ export class BrowserWindow extends EventEmitter {
     return Boolean(this._state.contentProtected)
   }
 
-  setIgnoreMouseEvents(ignore) {
+  /**
+   * With `{ forward: true }` the page keeps receiving mouse moves (as
+   * synthetic `mousemove` / `mouseenter` / `mouseleave`) while clicks go
+   * through: the cursor is followed from here, 30 times a second.
+   */
+  setIgnoreMouseEvents(ignore, options = {}) {
     this._call((n) => n.setIgnoreCursorEvents(Boolean(ignore)), 'setIgnoreMouseEvents')
+    const forwarding = Boolean(this._forwardTimer)
+    clearInterval(this._forwardTimer)
+    this._forwardTimer = null
+    if (forwarding && this.webContents._alive) this.webContents._post({ type: 'command', name: 'forward-mouse', reset: true })
+    if (!ignore || !options?.forward) return
+    let last = ''
+    this._forwardTimer = setInterval(() => {
+      if (this._destroyed) {
+        clearInterval(this._forwardTimer)
+        return
+      }
+      if (!this.webContents._alive || !this._state.visible) return
+      let point
+      try {
+        point = screen.getCursorScreenPoint()
+      } catch {
+        return
+      }
+      const s = this._state
+      // The page's top-left corner: under the title bar, if there is one.
+      const x = Math.round(point.x - s.x - Math.max(0, (s.width - s.contentWidth) / 2))
+      const y = Math.round(point.y - s.y - Math.max(0, s.height - s.contentHeight))
+      const inside = x >= 0 && y >= 0 && x < s.contentWidth && y < s.contentHeight
+      const key = inside ? `${x},${y}` : 'out'
+      if (key === last) return
+      last = key
+      this.webContents._post({ type: 'command', name: 'forward-mouse', ...(inside ? { x, y } : { leave: true }) })
+    }, 33)
   }
 
   setBackgroundColor(color) {
@@ -2085,6 +2295,11 @@ export class BrowserWindow extends EventEmitter {
     return windows.get(id) ?? null
   }
 
+  /** Forgets what `windowStatePersistence` saved for windows named `name`. */
+  static clearPersistedState(name) {
+    clearPersistedState(name)
+  }
+
   static fromWebContents(contents) {
     return contents?._win ?? null
   }
@@ -2098,6 +2313,20 @@ export class BrowserWindow extends EventEmitter {
 
 /** Electron 28+ name for a window without web contents; aliased for convenience. */
 export const BaseWindow = BrowserWindow
+
+/**
+ * `tauri-electron:new-window`: window.open() or a target=_blank link in a page
+ * without the renderer bootstrap (a remote page), through setWindowOpenHandler.
+ */
+export function onNativeNewWindow({ label, url, width, height, x, y }) {
+  const features = [width != null && `width=${Math.round(width)}`, height != null && `height=${Math.round(height)}`, x != null && `left=${Math.round(x)}`, y != null && `top=${Math.round(y)}`].filter(Boolean).join(',')
+  contentsByLabel.get(label)?._onWindowOpen({ url, frameName: '', features, disposition: features ? 'new-window' : 'foreground-tab' })
+}
+
+/** `tauri-electron:render-process` from tauri-plugin-electron: a page's web process ended or hangs. */
+export function onRenderProcess({ label, event, reason, exitCode }) {
+  contentsByLabel.get(label)?._onRenderProcess(event, { reason, exitCode })
+}
 
 /** Route page-load events from tauri-plugin-electron to the right webContents. */
 export function onPageLoad({ label, url, event }) {

@@ -32,6 +32,7 @@ pub fn enabled() -> Vec<&'static str> {
         "power-monitor",
         "safe-storage",
         "desktop-capturer",
+        "start-drag",
         "single-instance",
         "updater",
         "devtools",
@@ -159,6 +160,8 @@ pub(crate) const RENDERER: &[&str] = &[
     // The window controls drawn for `titleBarOverlay`.
     "core:window:allow-minimize",
     "core:window:allow-close",
+    // The contents of files dropped on the page (only those).
+    "electron:allow-read-dropped-file",
 ];
 
 fn main_permissions() -> Vec<Value> {

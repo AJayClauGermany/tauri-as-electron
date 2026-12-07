@@ -47,4 +47,6 @@ permissions = [
   "allow-set-window-opacity",
   "allow-file-icon",
   "allow-resolve-host",
+  "allow-crash-renderer",
+  "allow-start-drag",
 ]

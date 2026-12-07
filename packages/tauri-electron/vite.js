@@ -590,6 +590,8 @@ export default function tauriElectron(options = {}) {
         lines.push(`if (!globalThis.__TAURI_ELECTRON_WORKERS__) globalThis.__TAURI_ELECTRON_WORKERS__ = { ...registry, url, create: (options) => new Worker(url, { ...options, type: registry.type }) }`)
       }
       if (name === VIRTUAL.main) {
+        // --inspect / --inspect-brk: the main process' devtools, before anything else runs.
+        lines.push(`import 'tauri-electron/inspect'`)
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
         lines.push(`import 'tauri-electron/node'`)
         if (withRequire) lines.push(`import { installRequire } from 'tauri-electron/require'`, `installRequire({ moduleGlobals: true })`)

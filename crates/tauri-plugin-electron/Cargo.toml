@@ -26,6 +26,7 @@ default = [
   "power-monitor",
   "safe-storage",
   "desktop-capturer",
+  "start-drag",
 ]
 # dialog.* (including the *Sync variants)
 dialog = ["dep:tauri-plugin-dialog"]
@@ -58,6 +59,8 @@ power-monitor = ["dep:zbus"]
 safe-storage = ["dep:keyring", "dep:aes-gcm"]
 # desktopCapturer.getSources: screens and windows with thumbnails (X11 on
 # Linux, GDI on Windows, CoreGraphics on macOS).
+# webContents.startDrag: dragging files out of a window (CrabNebula's `drag` crate).
+start-drag = ["dep:drag"]
 desktop-capturer = ["dep:x11rb", "dep:objc2-core-graphics", "windows/Win32_Graphics_Dwm", "windows/Win32_Storage_Xps"]
 
 # --- opt-in ------------------------------------------------------------------------
@@ -177,6 +180,7 @@ windows-sys = { version = "0.60", optional = true, features = ["Win32_Foundation
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 trash = "5"
+drag = { version = "2.1", optional = true }
 tauri-plugin-global-shortcut = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
