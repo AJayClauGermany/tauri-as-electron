@@ -5,6 +5,7 @@
 // answers tauri-plugin-electron's bridge from a small table. Used by
 // test/roadmap-wave-c-workers-vm.test.js through a fake Web Worker.
 import { parentPort, workerData } from 'node:worker_threads'
+import { readFileSync } from 'node:fs'
 
 const nodeProcess = process
 const target = new EventTarget()
@@ -19,6 +20,28 @@ globalThis.WorkerGlobalScope = class WorkerGlobalScope {
 globalThis.addEventListener = target.addEventListener.bind(target)
 globalThis.removeEventListener = target.removeEventListener.bind(target)
 globalThis.dispatchEvent = target.dispatchEvent.bind(target)
+// `onmessage`, registered when first set (after the bootstrap's listener), as in a browser.
+let onmessage = null
+let onmessageAdded = false
+Object.defineProperty(globalThis, 'onmessage', {
+  get: () => onmessage,
+  set(fn) {
+    onmessage = fn
+    if (!onmessageAdded) {
+      onmessageAdded = true
+      target.addEventListener('message', (event) => {
+        try {
+          onmessage?.(event)
+        } catch (error) {
+          // A browser reports a listener's exception as the global 'error' event.
+          const report = new Event('error', { cancelable: true })
+          Object.assign(report, { error, message: error.message })
+          target.dispatchEvent(report)
+        }
+      })
+    }
+  },
+})
 globalThis.postMessage = (data, transfer = []) => parentPort.postMessage({ data, ports: transfer.filter(isPort) }, transfer)
 globalThis.close = () => {
   parentPort.postMessage({ closed: true })
@@ -41,6 +64,18 @@ globalThis.XMLHttpRequest = class XMLHttpRequest {
   }
   overrideMimeType() {}
   send() {
+    // Scripts of Web Workers (nodeIntegrationInWorker): the fixtures' files.
+    const url = new URL(this.url)
+    if (url.host === 'harness.localhost' && url.pathname.startsWith('/web/')) {
+      try {
+        this.responseText = readFileSync(new URL(`./workers/${url.pathname.slice(5)}`, import.meta.url), 'utf8')
+        this.status = 200
+      } catch {
+        this.status = 404
+        this.responseText = ''
+      }
+      return
+    }
     globalThis.__bridgeRequests.push(this.url)
     const path = decodeURIComponent(new URL(this.url).pathname.slice(1))
     this.status = path in bridge ? 200 : 404

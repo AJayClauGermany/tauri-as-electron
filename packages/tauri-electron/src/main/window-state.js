@@ -127,12 +127,11 @@ export function setUpPersistence(win) {
     // window's normal bounds without its frame, so a restored window is as large as it was.
     const s = win._state
     const normal = win.getNormalBounds()
-    const bounds = {
-      x: normal.x,
-      y: normal.y,
-      width: Math.max(1, normal.width - Math.max(0, s.width - s.contentWidth)),
-      height: Math.max(1, normal.height - Math.max(0, s.height - s.contentHeight)),
-    }
+    const frameWidth = Math.max(0, s.width - s.contentWidth)
+    const frameHeight = Math.max(0, s.height - s.contentHeight)
+    const bounds = win.isNormal()
+      ? { x: s.x, y: s.y, width: Math.max(1, s.contentWidth), height: Math.max(1, s.contentHeight) }
+      : { x: normal.x, y: normal.y, width: Math.max(1, normal.width - frameWidth), height: Math.max(1, normal.height - frameHeight) }
     const state = {
       bounds,
       maximized: win.isMaximized(),

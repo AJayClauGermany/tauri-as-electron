@@ -132,11 +132,13 @@ export const waveEWindowChecks = [
       BrowserWindow.clearPersistedState?.(name)
       const options = { name, windowStatePersistence: true, width: 400, height: 300 }
       let saved
+      let closing
       await withWindow(options, async (win) => {
         await win.loadFile(path.join(dirname, '..', 'child.html'))
         win.setContentSize(520, 340)
         await delay(800)
         saved = win.getContentSize()
+        closing = { bounds: win.getBounds(), normal: win.getNormalBounds(), content: win.getContentSize() }
         const closed = once(win, 'closed')
         win.close()
         await closed
@@ -148,7 +150,8 @@ export const waveEWindowChecks = [
         const [width, height] = win.getContentSize()
         const emitted = await restored
         BrowserWindow.clearPersistedState?.(name)
-        assert(Math.abs(width - saved[0]) <= 2 && Math.abs(height - saved[1]) <= 2, `size ${width}x${height}, saved ${saved.join('x')}`)
+        const stored = isTauri ? globalThis.localStorage?.getItem(`tauri-electron:window-state:${name}`) : ''
+        assert(Math.abs(width - saved[0]) <= 2 && Math.abs(height - saved[1]) <= 2, `size ${width}x${height}, saved ${saved.join('x')}, bounds ${JSON.stringify(win.getBounds())}, stored ${stored}, before close ${JSON.stringify(closing)}`)
         assert(emitted, "no 'persisted-state-restored'")
         return `${width}x${height}`
       })

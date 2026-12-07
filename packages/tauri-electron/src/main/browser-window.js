@@ -1360,6 +1360,8 @@ export class BrowserWindow extends EventEmitter {
       nodeIntegration,
       sandbox,
       node,
+      // Web Workers with Node (../renderer/node-workers.js); Rust grants the window for them.
+      nodeInWorker: Boolean(prefs.nodeIntegrationInWorker),
       zoomFactor: this.webContents._zoomFactor,
       titleBarOverlay: this._titleBarOverlayConfig(),
       // process.versions in the page: electron / chrome as the main process has them, and the runtime's.
@@ -1845,7 +1847,9 @@ export class BrowserWindow extends EventEmitter {
   }
 
   setContentSize(width, height) {
-    Object.assign(this._state, { contentWidth: width, contentHeight: height })
+    // The outer size follows (same frame) until the native size is read back.
+    const s = this._state
+    Object.assign(s, { width: width + (s.width - s.contentWidth), height: height + (s.height - s.contentHeight), contentWidth: width, contentHeight: height })
     this._call((n) => n.setSize(new LogicalSize(width, height)), 'setContentSize')
   }
 

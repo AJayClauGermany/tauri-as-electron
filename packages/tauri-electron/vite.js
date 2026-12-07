@@ -627,8 +627,8 @@ export default function tauriElectron(options = {}) {
       }
       if (name === VIRTUAL.rendererNode) {
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
-        lines.push(`import { hasNode } from 'tauri-electron/renderer-node'`)
-        lines.push(`if (hasNode && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev : isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions }))}`)
+        lines.push(`import { hasNode, nodeInWorker } from 'tauri-electron/renderer-node'`)
+        lines.push(`if ((hasNode || nodeInWorker) && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev : isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions }))}`)
       }
       if (name === VIRTUAL.renderer || name === VIRTUAL.trusted) {
         // The trusted-origins script starts like a renderer page, with its own preloads.

@@ -1004,11 +1004,15 @@ fn set_window_config<R: Runtime>(
     if webview.label() != MAIN_LABEL {
         return Err("windows are configured by the main process only".into());
     }
-    let node = config
-        .as_ref()
-        .and_then(|c| c.get("node"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // `nodeInWorker`: the page's Web Workers use Node, through the window's grant.
+    let flag = |name: &str| {
+        config
+            .as_ref()
+            .and_then(|c| c.get(name))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let node = flag("node") || flag("nodeInWorker");
     if node {
         node_windows::grant(webview.app_handle(), &label)?;
     } else {

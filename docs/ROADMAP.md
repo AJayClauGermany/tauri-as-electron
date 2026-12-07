@@ -545,9 +545,15 @@ fiddles that depend on the item.
   preloads name it (by path, else by file name). `perWindowPreloads: false`
   goes back to every preload everywhere; webpack already has per-page
   preloads.*
-- [ ] **E20. `nodeIntegrationInWorker`.** *Docs: multithreading.* Effort M
+- [x] **E20. `nodeIntegrationInWorker`.** *Docs: multithreading.* Effort M
   (the `worker_threads` worker runtime, started for `new Worker()` in those
   windows).
+  *Done: such a window's `Worker` starts the worker_threads runtime in
+  Web Worker mode (`src/renderer/node-workers.js`): the script gets
+  `require()` / `process` / `Buffer`, keeps `onmessage` / `postMessage` /
+  `importScripts` / `close()`, and messages posted before it ran wait for
+  it. The bundler plugins build the runtime when the sources say
+  `nodeIntegrationInWorker: true`. Shared and service workers stay plain.*
 - [x] **E21. `window.open`.** It returns `null`, and in remote pages it skips
   `setWindowOpenHandler`. *Docs: web-embeds, security (#14).* Effort M–L
   (tauri 2.12's `on_new_window` for remote pages; a real window object

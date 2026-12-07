@@ -234,6 +234,30 @@ export const waveCWorkersVmChecks = [
     })
   } },
 
+  { id: 'nodeIntegrationInWorker: require() and process in a Web Worker', run: async () => {
+    // Electron gives workers Node only without the sandbox; tauri-electron grants the window for its workers.
+    const prefs = isElectron ? { nodeIntegrationInWorker: true, sandbox: false } : { nodeIntegrationInWorker: true }
+    return withWindow(prefs, async (win) => {
+      const reply = await win.webContents.executeJavaScript(`new Promise((resolve) => {
+        const worker = new Worker('node-worker.js')
+        worker.onmessage = (event) => { resolve(event.data); worker.terminate() }
+        worker.onerror = (event) => resolve('error: ' + event.message)
+        // Posted before the script ran: delivered once it did, as by a native worker.
+        worker.postMessage('ping')
+        setTimeout(() => resolve('timed out'), 10000)
+      })`)
+      assert(reply && typeof reply === 'object', `reply: ${JSON.stringify(reply)}`)
+      assert(reply.echo === 'ping' && reply.hostname === os.hostname() && reply.platform === process.platform, `reply: ${JSON.stringify(reply)}`)
+      assert(reply.joined === 'a/b' || reply.joined === 'a\\b', `path.join: ${reply.joined}`)
+      assert(reply.hex === '6869', `Buffer: ${reply.hex}`)
+      if (!isElectron) {
+        const pageNode = await win.webContents.executeJavaScript(`typeof window.require === 'function' && (() => { try { return Boolean(require('os').hostname()) } catch { return false } })()`)
+        assert(!pageNode, 'the page itself got Node')
+      }
+      return reply.hostname
+    })
+  } },
+
   { id: "a sandboxed window's Web Worker cannot reach Node", run: async () => {
     if (isElectron) return 'n/a: tauri-plugin-electron bridge'
     return withWindow({ sandbox: true }, async (win) => {

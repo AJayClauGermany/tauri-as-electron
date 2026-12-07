@@ -14,7 +14,7 @@ import processShim, { applyProcessInfo } from '../process.js'
 import { EventEmitter } from '../internal/emitter.js'
 import { format, inspect } from '../node/util.js'
 import { Writable } from '../node/stream.js'
-import { ENVELOPE, activeHandles, onActiveHandlesChange, parentPort } from '../node/worker-threads.js'
+import { ENVELOPE, activeHandles, onActiveHandlesChange, parentPort, webWorkerReady } from '../node/worker-threads.js'
 
 /** How long a worker must look idle before it ends by itself. */
 export const IDLE_GRACE_MS = 100
@@ -25,6 +25,8 @@ class WorkerExit extends Error {}
 export function run(loadEntry) {
   const context = globalThis.__TAURI_ELECTRON_WORKER__
   const { init } = context
+  // A Web Worker of a nodeIntegrationInWorker window: Node's globals, a Web Worker otherwise.
+  const web = init.web ?? null
   let exiting = false
   let loaded = false
   const events = new EventEmitter()
@@ -67,10 +69,13 @@ export function run(loadEntry) {
   processShim.stderr = output(2)
 
   // --- console: to the window, like a Node worker's output going to the parent's stdout ------------
+  // (A Web Worker keeps the devtools console.)
   const print = (fd) => (...args) => context.post({ [ENVELOPE]: 'out', fd, chunk: `${format(...args)}\n` })
-  for (const name of ['log', 'info', 'debug']) console[name] = print(1)
-  for (const name of ['warn', 'error', 'trace']) console[name] = print(2)
-  console.dir = (value, options) => print(1)(inspect(value, options))
+  if (!web) {
+    for (const name of ['log', 'info', 'debug']) console[name] = print(1)
+    for (const name of ['warn', 'error', 'trace']) console[name] = print(2)
+    console.dir = (value, options) => print(1)(inspect(value, options))
+  }
 
   // --- uncaught errors: the Worker's 'error' event, then exit 1 ----------------------------------------
   const describe = (error) => {
@@ -98,7 +103,8 @@ export function run(loadEntry) {
       return
     }
     context.post({ [ENVELOPE]: 'error', error: describe(error) })
-    finish(1)
+    // An uncaught error does not end a Web Worker.
+    if (!web) finish(1)
   }
   self.addEventListener('error', (event) => {
     event.preventDefault()
@@ -126,7 +132,8 @@ export function run(loadEntry) {
   let idleTimer = null
   const busy = () => context.busy() + activeHandles()
   function checkIdle() {
-    if (!loaded || exiting) return
+    // A Web Worker runs until it is terminated or calls close().
+    if (!loaded || exiting || web) return
     if (idleTimer !== null) context.native.clearTimeout(idleTimer)
     idleTimer = null
     if (busy()) return
@@ -155,6 +162,19 @@ export function run(loadEntry) {
   }
   void parentPort
 
+  if (web) {
+    installWebWorker()
+    return Promise.resolve()
+      .then(() => loadWebScript(web))
+      .then(
+        () => webWorkerReady(),
+        (error) => {
+          webWorkerReady()
+          uncaught(error, 'uncaughtException')
+        },
+      )
+  }
+
   const started = Promise.resolve().then(() => {
     if (init.eval !== null && init.eval !== undefined) return runEval(String(init.eval))
     const loading = loadEntry(init.entry)
@@ -181,4 +201,44 @@ function runEval(code) {
   const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', `${code}\n//# sourceURL=[worker eval]`)
   fn.call(module.exports, module.exports, requireShim, module, '[worker eval]', '.')
   module.loaded = true
+}
+
+/** `self.postMessage` and `importScripts` of a Web Worker running on this runtime. */
+function installWebWorker() {
+  const scope = self
+  const post = scope.postMessage
+  // User messages travel in the runtime's envelope; the runtime's own pass as they are.
+  scope.postMessage = function postMessage(value, transfer) {
+    if (value && typeof value === 'object' && ENVELOPE in value) return post.call(scope, value, transfer ?? [])
+    const list = Array.isArray(transfer) ? transfer : transfer?.transfer ?? []
+    return post.call(scope, { [ENVELOPE]: 'msg', v: value }, list)
+  }
+  if (typeof globalThis.require !== 'function') globalThis.require = requireShim
+  // Relative to the worker's script, not to the runtime's bundle (which may be a module worker,
+  // where importScripts throws).
+  scope.importScripts = function importScripts(...urls) {
+    for (const url of urls) runClassicScript(new URL(String(url), webBase).href)
+  }
+}
+
+let webBase = typeof location === 'undefined' ? undefined : location.href
+
+/** A classic script, fetched synchronously and run in the global scope (as importScripts does). */
+function runClassicScript(url) {
+  const request = new XMLHttpRequest()
+  request.open('GET', url, false)
+  request.send()
+  if (request.status && (request.status < 200 || request.status >= 300)) {
+    throw new DOMException(`Failed to load '${url}' (${request.status})`, 'NetworkError')
+  }
+  // Indirect eval: the global scope, like a classic worker script.
+  ;(0, eval)(`${request.responseText}\n//# sourceURL=${url}`)
+}
+
+/** The Web Worker's own script: a module is imported, a classic script run in the global scope. */
+function loadWebScript({ url, type }) {
+  webBase = url
+  if (type === 'module') return import(/* @vite-ignore */ /* webpackIgnore: true */ url)
+  runClassicScript(url)
+  return undefined
 }

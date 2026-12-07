@@ -254,7 +254,7 @@ describe('bundler plugins (B1, B5)', () => {
       'import "/src/preload.js"',
     ])
     const nodeEntry = p.load(p.resolveId('virtual:tauri-electron/renderer-node'))
-    expect(nodeEntry).toContain("import { hasNode } from 'tauri-electron/renderer-node'")
+    expect(nodeEntry).toContain("import { hasNode, nodeInWorker } from 'tauri-electron/renderer-node'")
     expect(nodeEntry).toContain('globalThis.__TAURI_ELECTRON_APP__ = {')
     const alias = (id) => config.resolve.alias.find((a) => a.find.test(id))?.replacement
     expect(alias('@electron/remote')).toBe('tauri-electron/remote')

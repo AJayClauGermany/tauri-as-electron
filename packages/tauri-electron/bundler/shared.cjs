@@ -296,6 +296,8 @@ function electronMajor(root) {
 
 /** `nodeIntegration: true` or `sandbox: false` in a BrowserWindow's webPreferences. */
 const NODE_WINDOW = /\bnodeIntegration\s*:\s*(?:true|!0)\b|\bsandbox\s*:\s*(?:false|!1)\b/
+/** `nodeIntegrationInWorker: true`: the page's Web Workers run on the worker_threads runtime. */
+const NODE_WORKER_WINDOW = /\bnodeIntegrationInWorker\s*:\s*(?:true|!0)\b/
 const SCANNED_SOURCE = /\.(?:[cm]?[jt]sx?)$/i
 const SCAN_LIMIT = 20000
 
@@ -458,6 +460,8 @@ function scanSources(root) {
           if (fs.statSync(full).size > 4 * 1024 * 1024) continue
           const code = fs.readFileSync(full, 'utf8')
           if (!result.node && SCANNED_SOURCE.test(entry.name) && NODE_WINDOW.test(code)) result.node = true
+          // The worker runtime, and the renderer's Node layer that starts it.
+          if (SCANNED_SOURCE.test(entry.name) && NODE_WORKER_WINDOW.test(code)) result.node = result.workerThreads = true
           for (const scheme of schemesInSource(code)) result.schemes.add(scheme)
           if (mentionsFork(code)) result.forkCalls = true
           for (const fork of forkEntriesInSource(code, full, root)) result.forks.set(fork.key, fork.file)

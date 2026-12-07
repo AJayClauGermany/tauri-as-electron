@@ -705,3 +705,89 @@ describe.each([
     expect(renderer).toContain('installWorkerRegistry')
   }, 60000)
 })
+
+describe('nodeIntegrationInWorker: Web Workers on the worker runtime (E20)', () => {
+  beforeEach(() => installWindow())
+  afterEach(() => {
+    delete globalThis.__TAURI_ELECTRON_WORKERS__
+  })
+
+  it('runs a classic script with require() and process, as a Web Worker', async () => {
+    const { createNodeWorkerClass } = await import('../src/renderer/node-workers.js')
+    const Worker = createNodeWorkerClass('http://harness.localhost/web/page.html')
+    const worker = new Worker('web-node.js')
+    const replies = []
+    const errors = []
+    const replied = new Promise((resolve) => {
+      worker.onmessage = (event) => {
+        replies.push(event.data)
+        resolve()
+      }
+    })
+    worker.addEventListener('error', (event) => {
+      event.preventDefault()
+      errors.push(event.error?.message)
+    })
+    // Before the script ran: delivered after it did.
+    worker.postMessage('ping')
+    await replied
+    expect(replies[0]).toEqual({ echo: 'ping', hostname: 'harness-host', helper: 'yes', platform: 'linux', hasBuffer: true })
+    // An uncaught error is an 'error' event; the worker keeps running.
+    worker.postMessage('throw')
+    await sleep(100)
+    expect(errors).toEqual(['thrown in the worker'])
+    const again = new Promise((resolve) => worker.addEventListener('message', (event) => resolve(event.data), { once: true }))
+    worker.postMessage('still there')
+    expect((await again).echo).toBe('still there')
+    worker.terminate()
+  }, 20000)
+
+  it('is installed only for windows that ask for it', async () => {
+    const { installNodeWorkers } = await import('../src/renderer/node-workers.js')
+    const original = globalThis.Worker
+    globalThis.Worker = class NativeWorker {}
+    try {
+      installNodeWorkers()
+      expect(globalThis.Worker.native.name).toBe('NativeWorker')
+      const installed = globalThis.Worker
+      installNodeWorkers()
+      expect(globalThis.Worker).toBe(installed)
+    } finally {
+      globalThis.Worker = original
+    }
+  })
+
+  it('makes the bundler plugins build the worker runtime and the renderer Node layer', () => {
+    const dir = tempDir('node-in-worker-')
+    fs.writeFileSync(path.join(dir, 'main.js'), "new BrowserWindow({ webPreferences: { nodeIntegrationInWorker: true } })\n")
+    expect(shared.rendererNode(dir, 'auto')).toBe(true)
+    expect(shared.workerThreads(dir, undefined)).not.toBeNull()
+  })
+})
+
+describe('nodeIntegrationInWorker: the registry creates browser workers (E20)', () => {
+  it('does not start itself again through the global Worker', async () => {
+    const { installNodeWorkers } = await import('../src/renderer/node-workers.js')
+    const original = globalThis.Worker
+    const created = []
+    class NativeWorker {
+      constructor(url) {
+        created.push(url)
+      }
+      addEventListener() {}
+      postMessage() {}
+    }
+    globalThis.Worker = NativeWorker
+    globalThis.__TAURI_ELECTRON_WORKERS__ = { url: 'http://x/worker-entry.js', type: 'module', entries: [], aliases: {}, create: () => new Worker('http://x/worker-entry.js') }
+    try {
+      installNodeWorkers()
+      const worker = new globalThis.Worker('http://x/w.js')
+      expect(created).toEqual(['http://x/worker-entry.js'])
+      expect(globalThis.Worker).not.toBe(NativeWorker)
+      worker.terminate()
+    } finally {
+      globalThis.Worker = original
+      delete globalThis.__TAURI_ELECTRON_WORKERS__
+    }
+  })
+})
