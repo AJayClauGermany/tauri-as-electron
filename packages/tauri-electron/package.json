@@ -14,6 +14,7 @@
     "./process": "./src/process.js",
     "./inspect": "./src/main/inspect.js",
     "./electron-updater": "./src/main/electron-updater.js",
+    "./update-electron-app": "./src/main/update-electron-app.js",
     "./renderer-bootstrap": "./src/renderer/bootstrap.js",
     "./vite": "./vite.js",
     "./webpack": "./webpack.cjs",

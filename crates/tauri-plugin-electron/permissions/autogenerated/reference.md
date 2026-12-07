@@ -50,6 +50,7 @@ Everything tauri-electron needs in the hidden `electron-main` window (Electron's
 - `allow-resolve-host`
 - `allow-crash-renderer`
 - `allow-start-drag`
+- `allow-check-update-feed`
 
 ## Permission Table
 
@@ -108,6 +109,32 @@ Enables the capture_page command without any pre-configured scope.
 <td>
 
 Denies the capture_page command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-check-update-feed`
+
+</td>
+<td>
+
+Enables the check_update_feed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-check-update-feed`
+
+</td>
+<td>
+
+Denies the check_update_feed command without any pre-configured scope.
 
 </td>
 </tr>

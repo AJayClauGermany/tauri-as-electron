@@ -185,7 +185,20 @@ function appFilesConfig(root, { dev, sessionPreloads = [], electronVersions = tr
   if (electronVersions === false) config.electronVersions = false
   // Which session preloads the renderers run (session.setPreloads does not warn about them).
   if (sessionPreloads.length) config.sessionPreloads = sessionPreloads.map((p) => p.name)
+  // update-electron-app finds the GitHub repository here (src/main/update-electron-app.js).
+  const repository = githubRepository(readPackageJson(root).repository)
+  if (repository) config.repository = repository
   return config
+}
+
+/** `owner/repo` of a package.json `repository` on GitHub, or null. */
+function githubRepository(repository) {
+  const url = typeof repository === 'string' ? repository : repository?.url
+  if (typeof url !== 'string') return null
+  const short = /^(?:github:)?([\w.-]+)\/([\w.-]+)$/.exec(url)
+  if (short) return `${short[1]}/${short[2].replace(/\.git$/, '')}`
+  const long = /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url)
+  return long ? `${long[1]}/${long[2]}` : null
 }
 
 /**
@@ -838,6 +851,7 @@ function allowRuntimeInPolicy(policy) {
 }
 
 module.exports = {
+  githubRepository,
   allowRuntimeInCsp,
   allowRuntimeInPolicy,
   RUNTIME_CONNECT_SOURCES,

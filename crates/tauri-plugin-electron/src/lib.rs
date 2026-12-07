@@ -100,6 +100,7 @@ mod render_process;
 mod safe_storage;
 mod tls_auth;
 mod trusted_origins;
+mod updater_feed;
 mod views;
 mod web_request;
 mod windows;
@@ -1820,7 +1821,8 @@ impl Builder {
                 os_integration::resolve_host,
                 render_process::crash_renderer,
                 dropped_files::read_dropped_file,
-                drag_out::start_drag
+                drag_out::start_drag,
+                updater_feed::check_update_feed
             ])
             .setup(move |app, _api| {
                 app.manage(SharedBridge::default());

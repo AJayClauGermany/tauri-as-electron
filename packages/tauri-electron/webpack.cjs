@@ -68,6 +68,7 @@ const BUNDLER = path.join(__dirname, 'bundler')
 const MODULES = {
   electron: path.join(SRC, 'index.js'),
   electronUpdater: path.join(SRC, 'main', 'electron-updater.js'),
+  updateElectronApp: path.join(SRC, 'main', 'update-electron-app.js'),
   require: path.join(SRC, 'require.js'),
   bootstrap: path.join(SRC, 'renderer', 'bootstrap.js'),
   mainEntry: path.join(BUNDLER, 'main-entry.js'),
@@ -180,6 +181,7 @@ function requireFromProject(id, context) {
 function redirect(request, { aliasPath, userResolved }) {
   if (ELECTRON_REQUEST.test(request)) return MODULES.electron
   if (request === 'electron-updater' && !userResolved.has(request)) return MODULES.electronUpdater
+  if (request === 'update-electron-app' && !userResolved.has(request)) return MODULES.updateElectronApp
   // A project's own alias for a native module (a wasm SQLite, say) wins, as for electron-updater.
   if (NATIVE_MODULE_SHIMS[request] && userResolved.has(request)) return null
   if (PACKAGE_SHIMS[request]) return SHIM_FILES[PACKAGE_SHIMS[request]]

@@ -49,4 +49,5 @@ permissions = [
   "allow-resolve-host",
   "allow-crash-renderer",
   "allow-start-drag",
+  "allow-check-update-feed",
 ]

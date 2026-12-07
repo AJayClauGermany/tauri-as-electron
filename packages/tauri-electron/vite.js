@@ -125,7 +125,7 @@ const SOURCE_FILE = /\.(m?[jt]sx?|cjs|cts)$/
  * one copy), a `require()` is answered by tauri-electron's runtime require().
  */
 const OPTIMIZER_EXTERNAL =
-  /^(?:electron(?:\/(?:main|renderer|common))?|@electron\/remote(?:\/(?:main|renderer))?|electron-updater|keytar|better-sqlite3|sqlite3|node-pty|ws|tauri-electron(?:\/.*)?|(?:node:)?(?:fs|fs\/promises|original-fs|child_process|os|net|tls|dgram|dns|dns\/promises|http|https|worker_threads|cluster))$/
+  /^(?:electron(?:\/(?:main|renderer|common))?|@electron\/remote(?:\/(?:main|renderer))?|electron-updater|update-electron-app|keytar|better-sqlite3|sqlite3|node-pty|ws|tauri-electron(?:\/.*)?|(?:node:)?(?:fs|fs\/promises|original-fs|child_process|os|net|tls|dgram|dns|dns\/promises|http|https|worker_threads|cluster))$/
 // Browser-friendly built-ins (buffer, util, events, stream, …) stay bundled: renderer pages without the Node layer need them.
 
 /** Package names tauri-electron itself depends on: they load before require() exists, so they keep their copies. */
@@ -428,6 +428,8 @@ export default function tauriElectron(options = {}) {
       const alias = [{ find: /^electron(\/(main|renderer|common))?$/, replacement: 'tauri-electron' }]
       // electron-builder's auto-update library, on tauri-plugin-updater.
       alias.push({ find: /^electron-updater$/, replacement: 'tauri-electron/electron-updater' })
+      // Tutorial part 6's updater, on autoUpdater and a GitHub release's latest.json.
+      alias.push({ find: /^update-electron-app$/, replacement: 'tauri-electron/update-electron-app' })
       for (const [name, replacement] of Object.entries(PACKAGE_SHIMS)) alias.push({ find: new RegExp(`^${name.replace(/\//g, '\\/')}$`), replacement })
       for (const [name, replacement] of Object.entries(NODE_SHIMS)) {
         if (options.aliasPath === false && name.startsWith('path')) continue
