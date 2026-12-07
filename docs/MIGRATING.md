@@ -405,8 +405,9 @@ A module whose feature is off throws `NotImplementedError` (reason
   (an async iterator) and `fs.watchFile` / `unwatchFile` (polling with
   `stat`). chokidar 3 and 4 work on top. `ref()` / `unref()` and
   `persistent` do nothing: a webview has no event loop to keep alive.
-- Not yet (they throw `NotImplementedError`, reason `unimplemented`):
-  `cp`, `opendir`, `link`, `chown`.
+- Also: `cp`, `opendir`, `glob`, `link`, `chown` / `lchown` / `fchown`
+  (no-ops on Windows, as in Node), `fchmod`, `futimes`, `lutimes`,
+  `statfs`. Only `lchmod` (macOS-only in Node) throws `NotImplementedError`.
 - Main process, and renderer windows created with `nodeIntegration: true` or
   `sandbox: false` (see the table above). A sandboxed renderer that calls `fs`
   gets a `NotImplementedError` (reason `permission`): move the file access to

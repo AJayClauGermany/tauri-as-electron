@@ -618,5 +618,5 @@ or there is no Tauri equivalent:
 
 Everything [TARGET-APPS.md](TARGET-APPS.md) lists as ✅, Node layers 1–4
 ([NODE-COMPAT-PLAN.md](NODE-COMPAT-PLAN.md)), waves A, B, C and D above
-(C7 in part), and E1–E5 and E11. Of the 118 Electron APIs that at least 10 of the 30 apps use,
+(C7 in part), and wave E except E17 (macOS) and E22 (Windows taskbar). Of the 118 Electron APIs that at least 10 of the 30 apps use,
 106 worked before wave C.
