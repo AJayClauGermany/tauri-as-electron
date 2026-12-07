@@ -62,6 +62,7 @@ import forkShared from './bundler/fork.cjs'
 import { buildForks } from './bundler/fork-vite.js'
 import trusted from './bundler/trusted.cjs'
 import { buildTrustedRenderer } from './bundler/trusted-vite.js'
+import { gatePreload } from './bundler/preload-gate.js'
 
 // Shared with the webpack / rspack plugin (webpack.cjs).
 const { TRUSTED_FILE, TRUSTED_URL, wantsTrustedRenderer, trustedPreloads } = trusted
@@ -124,7 +125,7 @@ const SOURCE_FILE = /\.(m?[jt]sx?|cjs|cts)$/
  * one copy), a `require()` is answered by tauri-electron's runtime require().
  */
 const OPTIMIZER_EXTERNAL =
-  /^(?:electron(?:\/(?:main|renderer|common))?|@electron\/remote(?:\/(?:main|renderer))?|electron-updater|keytar|better-sqlite3|sqlite3|node-pty|ws|tauri-electron(?:\/.*)?|(?:node:)?(?:fs|fs\/promises|original-fs|child_process|os|net|tls|dgram|dns|dns\/promises|http|https|worker_threads|cluster))$/
+  /^(?:electron(?:\/(?:main|renderer|common))?|@electron\/remote(?:\/(?:main|renderer))?|electron-updater|update-electron-app|keytar|better-sqlite3|sqlite3|node-pty|ws|tauri-electron(?:\/.*)?|(?:node:)?(?:fs|fs\/promises|original-fs|child_process|os|net|tls|dgram|dns|dns\/promises|http|https|worker_threads|cluster))$/
 // Browser-friendly built-ins (buffer, util, events, stream, …) stay bundled: renderer pages without the Node layer need them.
 
 /** Package names tauri-electron itself depends on: they load before require() exists, so they keep their copies. */
@@ -324,6 +325,17 @@ function toPosix(p) {
   return p.split(path.sep).join('/')
 }
 
+/** TypeScript to JavaScript (with Vite's own transformer), or null. */
+async function transformScript(code, file) {
+  try {
+    const vite = await import('vite')
+    const transform = vite.transformWithOxc ?? vite.transformWithEsbuild
+    return (await transform(code, file)).code
+  } catch {
+    return null
+  }
+}
+
 /** The module id a page's injected `<script src>` points at, in dev and in build. */
 function virtualSrc(id, isDev) {
   // Dev: Vite serves ids that are not paths under /@id/ (null byte escaped).
@@ -370,6 +382,9 @@ function virtualSrc(id, isDev) {
  *   script. `'auto'`: when the Tauri configuration declares trusted origins.
  * @param {string|string[]|false} [options.trustedPreload] The preload(s) of pages of trusted
  *   origins, relative to the Vite root. Default: `preload`.
+ * @param {boolean} [options.perWindowPreloads=true] Run each preload only in the windows whose
+ *   `webPreferences.preload` (or session preloads) name it, as Electron does; `false` runs every
+ *   preload in every page.
  * @param {false|string[]} [options.resources] App files `fs` can read in a build (staged in
  *   src-tauri/electron-resources/app/): `false` for none, or project-relative files and folders.
  *   Default: every project file except dependencies, src-tauri, build output, dot-files and
@@ -395,6 +410,8 @@ export default function tauriElectron(options = {}) {
   const nested = options.__trustedRenderer ?? null
   let withTrusted = false
   let resolvedConfig = null
+  /** The app's preloads, of its pages and of trusted-origin pages, as the options name them. */
+  const allPreloads = () => [...new Set([...preloads, ...trustedPreloads(options.trustedPreload, preloads)])]
   const trustedOptions = () => ({ plugin: tauriElectron, options: { ...options, rendererNode: withRendererNode }, entry: VIRTUAL.trusted, resolved: resolvedConfig, dev: isDev })
 
   /** The hooks worker bundles need (Vite builds them with their own plugin list). */
@@ -411,6 +428,8 @@ export default function tauriElectron(options = {}) {
       const alias = [{ find: /^electron(\/(main|renderer|common))?$/, replacement: 'tauri-electron' }]
       // electron-builder's auto-update library, on tauri-plugin-updater.
       alias.push({ find: /^electron-updater$/, replacement: 'tauri-electron/electron-updater' })
+      // Tutorial part 6's updater, on autoUpdater and a GitHub release's latest.json.
+      alias.push({ find: /^update-electron-app$/, replacement: 'tauri-electron/update-electron-app' })
       for (const [name, replacement] of Object.entries(PACKAGE_SHIMS)) alias.push({ find: new RegExp(`^${name.replace(/\//g, '\\/')}$`), replacement })
       for (const [name, replacement] of Object.entries(NODE_SHIMS)) {
         if (options.aliasPath === false && name.startsWith('path')) continue
@@ -590,6 +609,8 @@ export default function tauriElectron(options = {}) {
         lines.push(`if (!globalThis.__TAURI_ELECTRON_WORKERS__) globalThis.__TAURI_ELECTRON_WORKERS__ = { ...registry, url, create: (options) => new Worker(url, { ...options, type: registry.type }) }`)
       }
       if (name === VIRTUAL.main) {
+        // --inspect / --inspect-brk: the main process' devtools, before anything else runs.
+        lines.push(`import 'tauri-electron/inspect'`)
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
         lines.push(`import 'tauri-electron/node'`)
         if (withRequire) lines.push(`import { installRequire } from 'tauri-electron/require'`, `installRequire({ moduleGlobals: true })`)
@@ -606,8 +627,8 @@ export default function tauriElectron(options = {}) {
       }
       if (name === VIRTUAL.rendererNode) {
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
-        lines.push(`import { hasNode } from 'tauri-electron/renderer-node'`)
-        lines.push(`if (hasNode && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev : isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions }))}`)
+        lines.push(`import { hasNode, nodeInWorker } from 'tauri-electron/renderer-node'`)
+        lines.push(`if ((hasNode || nodeInWorker) && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev : isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions }))}`)
       }
       if (name === VIRTUAL.renderer || name === VIRTUAL.trusted) {
         // The trusted-origins script starts like a renderer page, with its own preloads.
@@ -647,6 +668,13 @@ export default function tauriElectron(options = {}) {
       if (!file.includes('/node_modules/') && file.startsWith(root) && mentionsPathGlobals(result)) {
         const relative = '/' + toPosix(path.relative(root, file))
         result = rewritePathGlobals(result, path.posix.dirname(relative), relative)
+      }
+      // A preload runs only in the windows that name it (webPreferences.preload, session preloads).
+      const preload = options.perWindowPreloads !== false && allPreloads().find((p) => path.resolve(root, p.replace(/^\/+/, '')) === path.resolve(file))
+      if (preload) {
+        const js = /\.[cm]?tsx?$/.test(file) ? (await transformScript(result, file)) : result
+        const gated = js === null ? null : await gatePreload(js, toPosix(preload).replace(/^\/+/, ''), allPreloads().map((p) => toPosix(p).replace(/^\/+/, '')))
+        if (gated !== null) result = gated
       }
       return result === code ? null : { code: result, map: null }
     },

@@ -44,6 +44,8 @@ export { MessagePort, MessageChannel, BroadcastChannel, receiveMessageOnPort, ma
 
 /** Envelope key of the messages between a window and its workers. */
 export const ENVELOPE = '__te'
+/** Internal option: a Web Worker of a `nodeIntegrationInWorker` window (`{ url, type }`), see ../renderer/node-workers.js. */
+export const WEB_WORKER = Symbol.for('tauri-electron.webWorker')
 
 /** What the worker's bootstrap (src/worker/bootstrap.js) set up, in a worker. */
 const context = inWorker ? (globalThis.__TAURI_ELECTRON_WORKER__ ?? null) : null
@@ -78,10 +80,26 @@ export const parentPort = init
 
 export const workerData = init ? incoming(init.workerData, context.ports) : null
 
+// A Web Worker of a nodeIntegrationInWorker window gets its messages as a Web Worker does,
+// once its script ran (as a native worker runs its script before the first message).
+const webQueue = []
+let webReady = false
+function deliverWeb(value, ports) {
+  self.dispatchEvent(new MessageEvent('message', { data: value, ports: [...(ports ?? [])] }))
+}
+/** The Web Worker's script has run: messages that came meanwhile are delivered now. */
+export function webWorkerReady() {
+  webReady = true
+  for (const [value, ports] of webQueue.splice(0)) deliverWeb(value, ports)
+}
+
 if (context) {
   context.listen((event) => {
     const data = event.data
-    if (data?.[ENVELOPE] === 'msg') parentPort._receive(data.v, event.ports)
+    if (data?.[ENVELOPE] !== 'msg') return
+    if (!init.web) parentPort._receive(data.v, event.ports)
+    else if (webReady) deliverWeb(data.v, event.ports)
+    else webQueue.push([data.v, event.ports])
   })
 }
 
@@ -312,13 +330,15 @@ export class Worker extends EventEmitter {
     super()
     const workers = registry()
     if (!workers?.create) throw notSetUp()
+    const web = options[WEB_WORKER] ?? null
     const isEval = Boolean(options.eval)
-    const entry = isEval ? null : workerScriptPath(filename)
+    const entry = isEval || web ? null : workerScriptPath(filename)
     const script = isEval ? null : (workers.aliases?.[entry] ?? entry)
     const env = options.env === undefined || options.env === SHARE_ENV ? { ...(globalThis.process?.env ?? {}) } : Object.fromEntries(Object.entries(options.env ?? {}).map(([k, v]) => [k, String(v)]))
     const argvName = isEval ? '[worker eval]' : typeof filename === 'string' && !/^[a-z][a-z0-9+.-]*:/i.test(filename) ? filename : entry
 
     Object.defineProperties(this, {
+      _web: { value: Boolean(web) },
       _native: { value: null, writable: true },
       _exited: { value: false, writable: true },
       _exitCode: { value: undefined, writable: true },
@@ -340,7 +360,7 @@ export class Worker extends EventEmitter {
     liveWorkers.add(this)
     notifyWorkers()
 
-    if (!isEval && workers.entries && !workers.entries.includes(script)) {
+    if (!isEval && !web && workers.entries && !workers.entries.includes(script)) {
       // As in Node, a missing worker script is an 'error' event, then 'exit'.
       setTimeout(() => this._fail(notBundled(entry)), 0)
       return
@@ -369,6 +389,7 @@ export class Worker extends EventEmitter {
         name: options.name ? String(options.name) : '',
         entry: script,
         eval: isEval ? String(filename) : null,
+        web,
         argv: [globalThis.process?.execPath ?? '', argvName, ...(options.argv ?? []).map(String)],
         execArgv: options.execArgv ? options.execArgv.map(String) : undefined,
         workerData,
@@ -406,7 +427,9 @@ export class Worker extends EventEmitter {
         this.emit('online')
         break
       case 'msg':
-        this.emit('message', incoming(data.v, event.ports))
+        // Web Workers keep DOM ports (../renderer/node-workers.js).
+        if (this._web) this.emit('web-message', data.v, event.ports)
+        else this.emit('message', incoming(data.v, event.ports))
         break
       case 'invoke':
         this._relay(data)

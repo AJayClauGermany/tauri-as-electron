@@ -193,8 +193,47 @@ describe('fs sync API', () => {
     expect(nodeThrows(() => fs.statSync('/x'))).toMatchObject({ reason: 'plugin' })
   })
 
-  it('leaves hard links unimplemented, with a hint', () => {
-    expect(nodeThrows(() => fs.linkSync('/x', '/y'))).toMatchObject({ name: 'NotImplementedError', reason: 'unimplemented' })
+  it('links, owners, descriptor times and modes, lutimes and statfs (D4)', async () => {
+    state.answer = (op) => (op === 'statfs' ? { value: { type: 61267, bsize: 4096, blocks: 100, bfree: 50, bavail: 40, files: 10, ffree: 5 } } : { value: null })
+    fs.linkSync('/x', '/y')
+    fs.chownSync('/x', 1000, -1)
+    fs.lchownSync('/x', -1, 20)
+    fs.fchmodSync(3, '644')
+    fs.fchownSync(3, 1, 2)
+    fs.futimesSync(3, 1, new Date(2000))
+    fs.lutimesSync('/l', 5, 6)
+    expect(state.sync.map(({ op, args }) => [op, args])).toEqual([
+      ['link', { path: '/x', dest: '/y' }],
+      ['chown', { path: '/x', uid: 1000, gid: -1 }],
+      ['lchown', { path: '/x', uid: -1, gid: 20 }],
+      ['fchmod', { fd: 3, mode: 0o644 }],
+      ['fchown', { fd: 3, uid: 1, gid: 2 }],
+      ['futimes', { fd: 3, atime: 1, mtime: 2 }],
+      ['lutimes', { path: '/l', atime: 5, mtime: 6 }],
+    ])
+    const info = fs.statfsSync('/')
+    expect(info).toBeInstanceOf(fs.StatFs)
+    expect(info).toMatchObject({ type: 61267, bsize: 4096, blocks: 100, bavail: 40 })
+    expect(fs.statfsSync('/', { bigint: true }).blocks).toBe(100n)
+    expect((await fsPromises.statfs('/')).ffree).toBe(5)
+    await fsPromises.link('/a', '/b')
+    expect(state.invoke.at(-1)).toMatchObject({ op: 'link', args: { path: '/a', dest: '/b' } })
+    expect(nodeThrows(() => fs.chownSync('/x', 1.5, 0))).toMatchObject({ code: 'ERR_INVALID_ARG_TYPE' })
+    expect(nodeThrows(() => fs.chownSync('/x', -2, 0))).toMatchObject({ code: 'ERR_OUT_OF_RANGE' })
+    await new Promise((resolve, reject) => fs.statfs('/', (error, value) => (error ? reject(error) : resolve(value)))).then((value) => expect(value.bsize).toBe(4096))
+  })
+
+  it('FileHandle chmod / chown / utimes use the descriptor', async () => {
+    state.answer = (op) => ({ value: op === 'open' ? 7 : null })
+    const handle = await fsPromises.open('/f', 'r+')
+    await handle.chmod(0o600)
+    await handle.chown(-1, -1)
+    await handle.utimes(1, 2)
+    expect(state.invoke.slice(1).map(({ op, args }) => [op, args])).toEqual([
+      ['fchmod', { fd: 7, mode: 0o600 }],
+      ['fchown', { fd: 7, uid: -1, gid: -1 }],
+      ['futimes', { fd: 7, atime: 1, mtime: 2 }],
+    ])
   })
 })
 

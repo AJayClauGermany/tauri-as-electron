@@ -153,7 +153,7 @@ Desktop: [TARGET-APPS.md](docs/TARGET-APPS.md) lists every Electron API on
 their main code path and where it stands. A wider
 [survey of 30 open-source Electron apps](docs/APP-SURVEY.md) ranks what
 comes next in [ROADMAP.md](docs/ROADMAP.md). On Linux the kitchen sink
-currently reports **287 automatic checks passing on Tauri** and 5 reported
+currently reports **299 automatic checks passing on Tauri** and 5 reported
 as *unsupported* (`contentTracing`, a check that asserts such errors say
 why, a geolocation request the webview never makes, cancelling a page's own
 request with `webRequest`, and `capturePage` of a hidden window), plus 32

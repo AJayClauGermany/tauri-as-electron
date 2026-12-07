@@ -421,6 +421,7 @@ mod imp {
         // As for windows: session.webRequest, TLS / login, screen sharing.
         crate::web_request::attach(app, &view, &label, &extras.web_request);
         crate::tls_auth::attach(app, &view, &label);
+        crate::render_process::attach(app, &view, &label);
         crate::display_media::attach(app, &view, &label);
         let shown = visible && !absolute.is_empty();
         #[cfg(any(

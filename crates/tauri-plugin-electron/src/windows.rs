@@ -22,6 +22,39 @@ pub struct Extras {
     proxy_configured: bool,
     /// The session.webRequest events the window's session listens to.
     web_request: Vec<String>,
+    /// Frameless windows: the script that gives remote pages drag regions and
+    /// the `titleBarOverlay` controls (tauri-electron's `remote-chrome.js`).
+    remote_chrome: Option<String>,
+}
+
+/// `{ label, url, width, height, x, y }`: a page without the bootstrap asked for a window.
+pub const NEW_WINDOW_EVENT: &str = "tauri-electron:new-window";
+
+/// The window commands [`Extras::remote_chrome`] calls from a remote page.
+const REMOTE_CHROME: &[&str] = &[
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+];
+
+/// Let remote pages of the window `label` (its own webview only, not views
+/// added to it) drag, minimize, maximize and close that window, as Electron's
+/// frameless windows let any page do with `-webkit-app-region` and the
+/// `titleBarOverlay` buttons. Granted before the window is created.
+fn grant_remote_chrome<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(), String> {
+    let capability = serde_json::json!({
+        "identifier": format!("electron-remote-chrome-{label}"),
+        "description": "A frameless BrowserWindow showing a remote page: drag regions and window controls of that window.",
+        "local": false,
+        "webviews": [label],
+        "remote": { "urls": ["https://*:*", "http://*:*"] },
+        "permissions": REMOTE_CHROME,
+    });
+    app.add_capability(capability.to_string())
+        .map_err(|e| e.to_string())
 }
 
 /// `new BrowserWindow()`. Async: WebView2 deadlocks when a webview is
@@ -44,9 +77,39 @@ pub async fn create_window<R: Runtime>(
         target_os = "openbsd"
     ))]
     linux_proxy::before_create(&app, &options, extras.proxy_configured);
-    let builder = WebviewWindowBuilder::from_config(&app, &options).map_err(|e| e.to_string())?;
+    let mut builder =
+        WebviewWindowBuilder::from_config(&app, &options).map_err(|e| e.to_string())?;
+    if let Some(script) = extras.remote_chrome.as_deref() {
+        grant_remote_chrome(&app, &label)?;
+        builder = builder.initialization_script(script);
+    }
     // The bootstrap and preload for pages of trusted origins (trusted_origins.rs).
     let builder = crate::trusted_origins::initialization_script(&app, builder);
+    // window.open() and target=_blank in pages without the renderer bootstrap
+    // (app pages handle them themselves): the main process decides, through
+    // webContents.setWindowOpenHandler, and opens a BrowserWindow if allowed.
+    #[cfg(desktop)]
+    let builder = {
+        let (handle, opener) = (app.clone(), label.clone());
+        builder.on_new_window(move |url, features| {
+            let size = features.size();
+            let position = features.position();
+            let _ = tauri::Emitter::emit_to(
+                &handle,
+                crate::MAIN_LABEL,
+                NEW_WINDOW_EVENT,
+                serde_json::json!({
+                    "label": opener,
+                    "url": url.as_str(),
+                    "width": size.map(|s| s.width),
+                    "height": size.map(|s| s.height),
+                    "x": position.map(|p| p.x),
+                    "y": position.map(|p| p.y),
+                }),
+            );
+            tauri::webview::NewWindowResponse::Deny
+        })
+    };
     #[cfg(not(any(
         target_os = "linux",
         target_os = "dragonfly",
@@ -62,6 +125,7 @@ pub async fn create_window<R: Runtime>(
     crate::display_media::attach(&app, window.as_ref(), &label);
     web_request::attach(&app, window.as_ref(), &label, &extras.web_request);
     tls_auth::attach(&app, window.as_ref(), &label);
+    crate::render_process::attach(&app, window.as_ref(), &label);
     #[cfg(any(
         target_os = "linux",
         target_os = "dragonfly",
@@ -213,4 +277,25 @@ pub async fn download_discard<R: Runtime>(app: AppHandle<R>, id: u32) {
 pub fn manage<R: Runtime>(app: &AppHandle<R>) {
     app.manage(Arc::new(downloads::Downloads::default()));
     app.manage(permissions::Permissions::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use tauri::{utils::acl::RemoteUrlPattern, Url};
+
+    #[test]
+    fn remote_chrome_patterns_match_any_remote_page() {
+        let patterns: Vec<RemoteUrlPattern> = ["https://*:*", "http://*:*"]
+            .iter()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        let matches = |url: &str| {
+            let url = Url::parse(url).unwrap();
+            patterns.iter().any(|p| p.test(&url))
+        };
+        assert!(matches("https://example.com/"));
+        assert!(matches("https://example.com:8443/a/b?c#d"));
+        assert!(matches("http://127.0.0.1:5173/index.html"));
+        assert!(!matches("tauri://localhost/index.html"));
+    }
 }

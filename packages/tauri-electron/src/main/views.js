@@ -88,7 +88,7 @@ function settle(answer) {
 }
 
 /** executeJavaScript through Rust (`view_eval`): any page, values as JSON. */
-async function evaluateInView(contents, code) {
+export async function evaluateInView(contents, code) {
   const id = nextEval++
   const run = (script) => native('view_eval', { label: contents._label, script }).then(parseAnswer)
   let answer = await run(evalScript(id, code))

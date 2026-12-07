@@ -17,7 +17,8 @@ import {
 import { LogicalPosition } from '@tauri-apps/api/dpi'
 import { EventEmitter } from '../internal/emitter.js'
 import { bus } from '../internal/bus.js'
-import { toTauriAccelerator } from '../internal/accelerator.js'
+import { toTauriAccelerator, matchesAccelerator } from '../internal/accelerator.js'
+import { sortMenuItems, removeExtraSeparators, isValidTemplateItem } from '../internal/menu-sort.js'
 import { report } from '../internal/runtime.js'
 import { platform } from '../process.js'
 import { BrowserWindow } from './browser-window.js'
@@ -124,6 +125,7 @@ export class MenuItem {
     let submenu = options.submenu ?? (role ? roleSubmenu(role) : null)
     if (submenu && !(submenu instanceof Menu)) submenu = Menu.buildFromTemplate(submenu)
     this.submenu = submenu ?? undefined
+    if (this.submenu) this.submenu._parentItem = this
     this.type = options.type ?? (this.submenu ? 'submenu' : 'normal')
     this._label = options.label ?? (role ? ROLE_LABELS[role] ?? options.role : '')
     this.sublabel = options.sublabel ?? ''
@@ -131,7 +133,9 @@ export class MenuItem {
     this.accelerator = options.accelerator ?? (role ? ROLE_ACCELERATORS[role] : undefined)
     this.icon = options.icon
     this._enabled = options.enabled !== false
-    this.visible = options.visible !== false
+    this._visible = options.visible !== false
+    this.acceleratorWorksWhenHidden = options.acceleratorWorksWhenHidden !== false
+    for (const key of ['before', 'after', 'beforeGroupContaining', 'afterGroupContaining']) if (options[key]) this[key] = [...options[key]]
     this._checked = Boolean(options.checked)
     this.registerAccelerator = options.registerAccelerator !== false
     this.commandId = nextItemId++
@@ -145,6 +149,17 @@ export class MenuItem {
       if (action) action()
     }
     this._native = null
+    /** The native item last built for this one (any kind, separators included). */
+    this._handle = null
+  }
+
+  get visible() { return this._visible }
+  set visible(value) {
+    const visible = Boolean(value)
+    if (visible === this._visible) return
+    this._visible = visible
+    this.menu?._setItemVisible(this)
+    refreshHiddenAccelerators()
   }
 
   get label() { return this._label }
@@ -167,6 +182,11 @@ export class MenuItem {
   }
 
   async _build() {
+    this._handle = await this._buildNative()
+    return this._handle
+  }
+
+  async _buildNative() {
     const role = this._role
     const text = this._label
     if (this.type === 'separator') return PredefinedMenuItem.new({ item: 'Separator' })
@@ -217,8 +237,12 @@ export class Menu extends EventEmitter {
   }
 
   static buildFromTemplate(template) {
+    if (!Array.isArray(template)) throw new TypeError('Invalid template for Menu: Menu template must be an array')
+    if (!template.every((item) => item instanceof MenuItem || isValidTemplateItem(item))) {
+      throw new TypeError('Invalid template for MenuItem: must have at least one of label, role or type')
+    }
     const menu = new Menu()
-    for (const entry of template) menu.append(entry instanceof MenuItem ? entry : new MenuItem(entry))
+    for (const entry of sortMenuItems(removeExtraSeparators(template))) menu.append(entry instanceof MenuItem ? entry : new MenuItem(entry))
     return menu
   }
 
@@ -253,6 +277,7 @@ export class Menu extends EventEmitter {
 
   static _setApplicationMenu(menu) {
     applicationMenu = menu
+    refreshHiddenAccelerators()
     const build = menu ? menu._build() : TauriMenu.new({ items: [] })
     build
       .then((native) => native.setAsAppMenu())
@@ -293,11 +318,40 @@ export class Menu extends EventEmitter {
     return Promise.all(visible.map((item) => item._build()))
   }
 
+  /** The native menu or submenu this menu's items are in, once built. */
+  _container() {
+    return this._parentItem ? this._parentItem._native : this._dirty ? null : this._native
+  }
+
+  /** `item.visible` changed: take its native item out of the built menu, or build it and put it back. */
+  _setItemVisible(item) {
+    this._ops = (this._ops ?? Promise.resolve())
+      .then(async () => {
+        const container = this._container()
+        if (!container) return
+        if (!item.visible) {
+          if (item._handle) await container.remove(item._handle)
+          return
+        }
+        const position = this.items.slice(0, this.items.indexOf(item)).filter((other) => other.visible).length
+        await container.insert(await item._build(), position)
+      })
+      .catch(report('MenuItem.visible'))
+  }
+
   async _build() {
     if (this._native && !this._dirty) return this._native
     this._native = await TauriMenu.new({ items: await this._buildItems() })
     this._dirty = false
     return this._native
+  }
+
+  /** Items of this menu and its submenus. */
+  *_allItems() {
+    for (const item of this.items) {
+      yield item
+      if (item.submenu) yield* item.submenu._allItems()
+    }
   }
 
   popup(options = {}) {
@@ -315,4 +369,66 @@ export class Menu extends EventEmitter {
   }
 
   closePopup() {}
+}
+
+/**
+ * Accelerators of hidden items keep working, as in Electron: the native menu
+ * leaves hidden items out, so their keys are matched in 'before-input-event'
+ * of the windows' pages instead, while there are any.
+ */
+const listening = new WeakSet()
+let watchingNewContents = false
+bus.on('window-menu-set', () => refreshHiddenAccelerators())
+
+function hiddenItems(menu) {
+  const items = []
+  const walk = (current, hidden) => {
+    for (const item of current?.items ?? []) {
+      const itemHidden = hidden || !item.visible
+      if (item.submenu) walk(item.submenu, itemHidden)
+      else if (itemHidden && item.accelerator && item.registerAccelerator && item.type !== 'separator' && (!isMac || item.acceleratorWorksWhenHidden) && item.enabled) items.push(item)
+    }
+  }
+  walk(menu, false)
+  return items
+}
+
+function onHiddenAccelerator(event, input) {
+  if (input?.type !== 'keyDown' || event.defaultPrevented) return
+  const win = BrowserWindow.fromWebContents(this)
+  for (const menu of [win?._menu, applicationMenu]) {
+    const item = hiddenItems(menu).find((candidate) => matchesAccelerator(candidate.accelerator, input))
+    if (item) {
+      event.preventDefault()
+      item.click({ triggeredByAccelerator: true }, win ?? undefined)
+      return
+    }
+  }
+}
+
+function listen(contents) {
+  if (!contents || listening.has(contents) || contents.isDestroyed?.()) return
+  listening.add(contents)
+  contents.on('before-input-event', onHiddenAccelerator)
+}
+
+/** Listens to the pages' keys while a menu has hidden items with accelerators, and stops listening when none has. */
+export function refreshHiddenAccelerators() {
+  const windows = BrowserWindow.getAllWindows?.() ?? []
+  const any = hiddenItems(applicationMenu).length > 0 || windows.some((win) => hiddenItems(win._menu).length > 0)
+  if (any) {
+    for (const win of windows) listen(win.webContents)
+    if (!watchingNewContents) {
+      watchingNewContents = true
+      bus.on('web-contents-created', (contents) => {
+        if (hiddenItems(applicationMenu).length || BrowserWindow.getAllWindows().some((win) => hiddenItems(win._menu).length)) listen(contents)
+      })
+    }
+    return
+  }
+  for (const win of windows) {
+    if (!listening.has(win.webContents)) continue
+    listening.delete(win.webContents)
+    win.webContents.off('before-input-event', onHiddenAccelerator)
+  }
 }

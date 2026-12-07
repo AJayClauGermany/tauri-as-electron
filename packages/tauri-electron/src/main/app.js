@@ -21,7 +21,7 @@ import { join as joinPath } from '../path.js'
 import processShim, { applyProcessInfo, emitProcessExit, platform } from '../process.js'
 import { loadProcessInfo, processInfo, hasFeature, hasNativePlugin, native, syncRequest } from '../internal/native.js'
 import { addRealRoots, appRoot } from '../internal/app-files.js'
-import { BrowserWindow, onPageLoad } from './browser-window.js'
+import { BrowserWindow, onPageLoad, onRenderProcess, onNativeNewWindow } from './browser-window.js'
 import { defaultSession } from './session.js'
 import { configureDownloads, onDownloadEvent } from './downloads.js'
 import { onPermissionRequest } from './permissions.js'
@@ -161,6 +161,8 @@ class App extends EventEmitter {
       // Native events forwarded by tauri-plugin-electron.
       webview.listen('tauri-electron:activate', ({ payload }) => this.emit('activate', createEvent(), Boolean(payload))),
       webview.listen('tauri-electron:page-load', ({ payload }) => onPageLoad(payload)),
+      webview.listen('tauri-electron:render-process', ({ payload }) => onRenderProcess(payload)),
+      webview.listen('tauri-electron:new-window', ({ payload }) => onNativeNewWindow(payload)),
       webview.listen('tauri-electron:second-instance', ({ payload }) =>
         this.emit('second-instance', createEvent(), payload.argv ?? [], payload.cwd ?? '', {}),
       ),
@@ -669,6 +671,7 @@ configureDownloads({
 // Re-emit window lifecycle events on `app`, like Electron does.
 bus.on('browser-window-created', (win) => app.emit('browser-window-created', createEvent(), win))
 bus.on('web-contents-created', (contents) => app.emit('web-contents-created', createEvent(), contents))
+bus.on('render-process-gone', (contents, details) => app.emit('render-process-gone', createEvent(), contents, details))
 bus.on('browser-window-focus', (win) => app.emit('browser-window-focus', createEvent(), win))
 bus.on('browser-window-blur', (win) => app.emit('browser-window-blur', createEvent(), win))
 bus.on('quit-requested', () => app.quit())

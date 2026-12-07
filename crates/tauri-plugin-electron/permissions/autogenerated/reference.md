@@ -48,6 +48,9 @@ Everything tauri-electron needs in the hidden `electron-main` window (Electron's
 - `allow-set-window-opacity`
 - `allow-file-icon`
 - `allow-resolve-host`
+- `allow-crash-renderer`
+- `allow-start-drag`
+- `allow-check-update-feed`
 
 ## Permission Table
 
@@ -106,6 +109,32 @@ Enables the capture_page command without any pre-configured scope.
 <td>
 
 Denies the capture_page command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-check-update-feed`
+
+</td>
+<td>
+
+Enables the check_update_feed command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-check-update-feed`
+
+</td>
+<td>
+
+Denies the check_update_feed command without any pre-configured scope.
 
 </td>
 </tr>
@@ -392,6 +421,32 @@ Enables the cookies_set command without any pre-configured scope.
 <td>
 
 Denies the cookies_set command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-crash-renderer`
+
+</td>
+<td>
+
+Enables the crash_renderer command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-crash-renderer`
+
+</td>
+<td>
+
+Denies the crash_renderer command without any pre-configured scope.
 
 </td>
 </tr>
@@ -1361,6 +1416,32 @@ Denies the pty_control command without any pre-configured scope.
 <tr>
 <td>
 
+`electron:allow-read-dropped-file`
+
+</td>
+<td>
+
+Enables the read_dropped_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-read-dropped-file`
+
+</td>
+<td>
+
+Denies the read_dropped_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `electron:allow-resolve-host`
 
 </td>
@@ -1588,6 +1669,32 @@ Enables the sqlite command without any pre-configured scope.
 <td>
 
 Denies the sqlite command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:allow-start-drag`
+
+</td>
+<td>
+
+Enables the start_drag command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`electron:deny-start-drag`
+
+</td>
+<td>
+
+Denies the start_drag command without any pre-configured scope.
 
 </td>
 </tr>

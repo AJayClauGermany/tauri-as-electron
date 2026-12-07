@@ -98,8 +98,9 @@ export function installWindowControls(initial) {
   close.addEventListener('click', () => win.close().catch(report('window controls: close')))
   for (const button of [minimize, maximize, close]) button.addEventListener('dblclick', (event) => event.stopPropagation())
 
+  // WebView2 has Chromium's own object, inactive in a Tauri window (visible stays false): replace it too.
   let overlayApi = navigator.windowControlsOverlay
-  if (!overlayApi) {
+  if (!overlayApi || (!overlayApi.visible && !(overlayApi instanceof WindowControlsOverlay))) {
     overlayApi = new WindowControlsOverlay(state)
     try {
       Object.defineProperty(navigator, 'windowControlsOverlay', { value: overlayApi, configurable: true })

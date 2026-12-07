@@ -235,7 +235,7 @@ describe('BrowserWindow on a trusted origin', () => {
     expect(state.posted.at(-1).payload).toMatchObject({ type: 'command', name: 'navigate', url: 'http://127.0.0.1:6806/b' })
     expect(win.webContents._alive).toBe(false)
     // Navigating away to a page off the list (its `unload` lost on the way)
-    // leaves nothing to command: loading the trusted page again replaces the window.
+    // leaves nothing to command: Rust navigates the webview in place (E6).
     win.webContents._onLifecycle('did-finish-load', { url: 'http://127.0.0.1:6806/b' })
     win.webContents._onPageLoad('started', 'http://localhost:9/elsewhere')
     win.webContents._onPageLoad('finished', 'http://localhost:9/elsewhere')
@@ -244,14 +244,15 @@ describe('BrowserWindow on a trusted origin', () => {
     win.loadURL('http://127.0.0.1:6806/c')
     await flush()
     await flush()
-    expect(state.commands.map((c) => c.command)).toEqual(['set_window_config', 'create_window'])
+    expect(state.commands.map((c) => c.command)).toEqual(['view_navigate'])
+    expect(state.commands[0].args).toMatchObject({ url: 'http://127.0.0.1:6806/c' })
     state.commands = []
-    // A page off the list cannot be told to navigate: the window is replaced.
+    // A page off the list cannot be told to navigate by the page either.
     win.webContents._onLifecycle('did-finish-load', { url: 'http://127.0.0.1:6806/b' })
     win.loadURL('https://example.com/')
     await flush()
     await flush()
-    expect(state.commands.map((c) => c.command)).toEqual(['set_window_config', 'create_window'])
+    expect(state.commands.map((c) => c.command)).toEqual(['view_navigate'])
   })
 })
 

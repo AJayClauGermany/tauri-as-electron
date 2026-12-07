@@ -71,6 +71,10 @@ const COMMANDS: &[&str] = &[
     "set_window_opacity",
     "file_icon",
     "resolve_host",
+    "crash_renderer",
+    "check_update_feed",
+    "read_dropped_file",
+    "start_drag",
 ];
 
 fn main() {

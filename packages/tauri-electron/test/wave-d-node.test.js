@@ -511,9 +511,12 @@ describe('fs.readv / fs.writev / fs.openAsBlob', () => {
       expect(typeof fs[name], name).toBe(typeof nodeFs[name])
     }
     for (const name of ['cp', 'opendir', 'glob']) expect(fsPromises[name], name).toBe(fs.promises[name])
-    // Still absent or throwing: nothing here can do them correctly.
-    for (const name of ['fchmod', 'fchown', 'futimes', 'lchown', 'lutimes', 'statfs']) expect(fs[name], name).toBeUndefined()
-    expect(() => fs.linkSync('/a', '/b')).toThrow(expect.objectContaining({ name: 'NotImplementedError', reason: 'unimplemented' }))
+    // Added in wave E (D4's leftovers), with Node's shapes.
+    for (const name of ['fchmod', 'fchmodSync', 'fchown', 'fchownSync', 'futimes', 'futimesSync', 'lchown', 'lchownSync', 'lutimes', 'lutimesSync', 'statfs', 'statfsSync', 'link', 'linkSync', 'chown', 'chownSync']) {
+      expect(fs.default[name], name).toBe(fs[name])
+      expect(typeof fs[name], name).toBe(typeof nodeFs[name])
+    }
+    for (const name of ['link', 'chown', 'lchown', 'lutimes', 'statfs']) expect(fsPromises[name], name).toBe(fs.promises[name])
   })
 })
 

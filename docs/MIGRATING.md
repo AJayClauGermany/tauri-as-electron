@@ -296,7 +296,13 @@ The scaffolder only writes files; if you prefer to see each one (Vite):
 | `protocol.handle('app', …)` | Tauri needs schemes at build time. The bundler plugins find them in your source (`protocol.handle('app', …)`, `registerSchemesAsPrivileged`, `register*Protocol`, plus `@sentry/electron`'s `sentry-ipc`) and write `src-tauri/electron-schemes.json`, which the template's `build.rs` and `.protocols(tauri_plugin_electron::bundled_schemes!())` register. A scheme built from a variable needs the plugin's `schemes: ['app']` option or `.protocol("app")`. Apps scaffolded before this: copy `build.rs` and the `.protocols(...)` line from the template. |
 | `session.registerPreloadScript` / `setPreloads` (libraries such as electron-log, @sentry/electron) | Preloads cannot be loaded at runtime. The bundler plugins put electron-log's and @sentry/electron's in every renderer page when the app depends on them; list others in the plugin's `sessionPreloads` option (module specifiers or project files), or `sessionPreloads: false` for none. |
 | `electron-updater` (`autoUpdater` from electron-builder) | Aliased by the bundler plugins to tauri-electron's version on `tauri-plugin-updater`: same events, `checkForUpdates` / `checkForUpdatesAndNotify` / `downloadUpdate` / `quitAndInstall`, `autoDownload`, `autoInstallOnAppQuit`. Updates are Tauri's (signed artifacts and the `plugins.updater` endpoints), not electron-builder's `latest.yml`; `channel` and the `setFeedURL` URL are sent to the endpoint as `X-Electron-Updater-Channel` / `-Feed` headers. Needs the `"updater"` feature, like `autoUpdater`. |
-| `autoUpdater` | Add `"updater"` to the features of `tauri-plugin-electron` in `src-tauri/Cargo.toml` and configure `plugins.updater` (endpoints, public key) in `tauri.conf.json`. |
+| `autoUpdater` | Add `"updater"` to the features of `tauri-plugin-electron` in `src-tauri/Cargo.toml` and configure `plugins.updater` (endpoints, public key) in `tauri.conf.json`. `setFeedURL({ url })` checks that URL instead of the endpoints (a Tauri update endpoint, see [Updates](#updates)). |
+| `update-electron-app` | Aliased by the bundler plugins: the same options, but it reads the `latest.json` of the repository's latest GitHub release (or `<baseUrl>/latest.json` for `StaticStorage`), not update.electronjs.org. See [Updates](#updates). |
+| Several preloads (`webPreferences.preload` differing per window) | List them all in the plugin's `preload` option. Each runs only in the windows whose `webPreferences.preload` (or session preloads) name it, matched by path, else by file name (`.vite/build/preload.js` finds `src/preload.ts`). A preload that `export`s something runs everywhere. `perWindowPreloads: false` runs every preload in every window (the behaviour before). Vite plugin; the webpack plugin has per-page preloads (`pages[].preload`). |
+| `nodeIntegrationInWorker: true` (Electron's multithreading guide) | `new Worker('worker.js')` in that window gets `require()` and `process`. The script must be served: put it in `public/` (Vite) or use `new Worker(new URL('./worker.js', import.meta.url))`. The bundler plugins notice the option in your sources and build the worker runtime; when the option is computed, set their `rendererNode: true` and `workers: true` options. |
+| `node --inspect` / `--inspect-brk` for the main process | `TAURI_ELECTRON_INSPECT=1` (or `--inspect` in the app's arguments) opens the hidden main window's devtools at start-up; `TAURI_ELECTRON_INSPECT=brk` (or `--inspect-brk`) also stops before the main script, once the devtools are attached. Debug builds, or the `devtools` feature. |
+| `webContents.startDrag({ file, icon })` | Default feature `start-drag` (CrabNebula's `drag` crate). Windows and Linux are compiled; macOS untested. |
+| Remote pages (`loadURL('https://…')`) in a frameless window | The window controls of `titleBarOverlay` and `-webkit-app-region: drag` work there too: tauri-plugin-electron gives that window's remote pages the window commands they need (move, minimize, maximize, close) and nothing else. |
 | `app.requestSingleInstanceLock()` | Opt in: `features = ["single-instance"]` on `tauri-plugin-electron`. The lock is taken at startup, so a second launch exits before its main process runs. |
 | `webContents.openDevTools()` | Debug builds only. For release builds, add the `devtools` feature (uses private APIs on macOS). |
 | `webContents.on('before-input-event')` + `preventDefault()` | Works in the app's pages (and pages of trusted origins): the page waits for the main process's answer, one synchronous round trip per key while a listener is registered. Remove the listener when you do not need it. |
@@ -314,7 +320,7 @@ The scaffolder only writes files; if you prefer to see each one (Vite):
 | `webContents.printToPDF` | Works on Linux and Windows with the usual options; on macOS the PDF is one page as tall as the content. `headerTemplate` / `footerTemplate` are not supported (Windows prints WebView2's own header and footer with `displayHeaderFooter`). |
 | `session.setPermissionRequestHandler` | Applied. On Linux each request waits for the callback, as in Electron. On Windows and macOS the webview needs an answer at once: the first request of a permission per window and origin gets the platform's own prompt while the handler runs, and its answer applies to the requests after it. |
 | `session.setProxy` / `app.setProxy` | One `http://` or `socks5://` proxy for windows created afterwards and `net.fetch` (Tauri sets a webview's proxy at creation). No PAC scripts or bypass rules. On macOS, enable the `macos-proxy` feature of `tauri-plugin-electron` (macOS 14+). On Linux, the default session and `persist:` partitions share one WebKit data store, so a proxy one of them sets reaches the windows of the others too. |
-| `WebContentsView`, `BrowserView`, `<webview>` | Add the `child-webviews` feature of `tauri-plugin-electron` (opt-in: it turns on Tauri's unstable multi-webview API, which every window then uses). `<webview>` needs `webPreferences.webviewTag: true`, as in Electron. Views and guests are native webviews over the page: nothing in the page can be drawn over them, scrolling containers do not clip them, and stacking order changes apply on Linux only. The `preload` attribute and `webPreferences.preload` are ignored (the bundled preload runs in every app page and, as in windows, in pages of trusted origins; other remote guests have no `ipcRenderer`). `session.webRequest`, `certificate-error`, `login`, screen sharing, `printToPDF` and `capturePage` cover views and guests as they cover windows. `executeJavaScript` in remote pages returns JSON-serializable values. |
+| `WebContentsView`, `BrowserView`, `<webview>` | Add the `child-webviews` feature of `tauri-plugin-electron` (opt-in: it turns on Tauri's unstable multi-webview API, which every window then uses). `<webview>` needs `webPreferences.webviewTag: true`, as in Electron. Views and guests are native webviews over the page: nothing in the page can be drawn over them, scrolling containers do not clip them, and stacking order changes apply on Linux only. The `preload` attribute and `webPreferences.preload` choose among the bundled preloads, as for windows (they run in app pages and pages of trusted origins; other remote guests have no `ipcRenderer`). `session.webRequest`, `certificate-error`, `login`, screen sharing, `printToPDF` and `capturePage` cover views and guests as they cover windows. `executeJavaScript` in remote pages returns JSON-serializable values. |
 | `session.webRequest` | Applied to `net.fetch` / `net.request` / `session.fetch` and to `protocol.handle()` schemes (every event). The http(s) requests of pages can be cancelled, redirected and given other request headers on Windows only; Linux reports them (onCompleted & co.) without changing them, macOS not at all. Response headers of pages (CSP, CORS) cannot be rewritten: serve your own pages through `protocol.handle()` (where `onHeadersReceived` applies), or set CSP with a `<meta>` tag. |
 | `certificate-error`, `login`, `setCertificateVerifyProc` | Emitted on Linux and Windows (`select-client-certificate` on Windows only), never on macOS. `setCertificateVerifyProc` is only asked about certificates the webview rejected, so it can trust a self-signed server but cannot pin a certificate the system trusts. |
 | Linux tray `click` events | Not delivered (Tauri / libappindicator limitation). |
@@ -399,8 +405,9 @@ A module whose feature is off throws `NotImplementedError` (reason
   (an async iterator) and `fs.watchFile` / `unwatchFile` (polling with
   `stat`). chokidar 3 and 4 work on top. `ref()` / `unref()` and
   `persistent` do nothing: a webview has no event loop to keep alive.
-- Not yet (they throw `NotImplementedError`, reason `unimplemented`):
-  `cp`, `opendir`, `link`, `chown`.
+- Also: `cp`, `opendir`, `glob`, `link`, `chown` / `lchown` / `fchown`
+  (no-ops on Windows, as in Node), `fchmod`, `futimes`, `lutimes`,
+  `statfs`. Only `lchmod` (macOS-only in Node) throws `NotImplementedError`.
 - Main process, and renderer windows created with `nodeIntegration: true` or
   `sandbox: false` (see the table above). A sandboxed renderer that calls `fs`
   gets a `NotImplementedError` (reason `permission`): move the file access to
@@ -726,6 +733,81 @@ npm run tauri:build
 produces installers under `src-tauri/target/release/bundle/` (configure them in
 `tauri.conf.json` → `bundle`). Code signing, updater keys and app icons follow
 the [Tauri distribution guide](https://v2.tauri.app/distribute/).
+
+### Updates
+
+Electron's tutorial (part 6) publishes to GitHub with Forge and updates through
+update.electronjs.org, which serves Squirrel feeds. Tauri's updater reads a
+`latest.json` instead and only installs artifacts signed with your key:
+
+1. Generate a key: `npx tauri signer generate -w ~/.tauri/app.key`. Put the
+   public key in `tauri.conf.json` and turn on updater artifacts:
+
+   ```json
+   "bundle": { "createUpdaterArtifacts": true },
+   "plugins": { "updater": { "pubkey": "<the .pub file's contents>", "endpoints": [] } }
+   ```
+
+2. Add `"updater"` to the features of `tauri-plugin-electron` in
+   `src-tauri/Cargo.toml`.
+3. Publish with [tauri-action](https://github.com/tauri-apps/tauri-action) in
+   GitHub Actions (`TAURI_SIGNING_PRIVATE_KEY` as a secret). It builds the
+   installers, signs them and uploads `latest.json` to the release.
+4. Keep the tutorial's code:
+
+   ```js
+   const { updateElectronApp } = require('update-electron-app')
+   updateElectronApp() // repository from package.json, or { repo: 'owner/name' }
+   ```
+
+   It checks `https://github.com/<repo>/releases/latest/download/latest.json`
+   at start and every `updateInterval`, downloads the update and offers to
+   restart. `updateSource: { type: UpdateSourceType.StaticStorage, baseUrl }`
+   reads `<baseUrl>/latest.json`. As in Electron it does nothing while the app
+   is not packaged.
+
+`autoUpdater.setFeedURL({ url })` takes any Tauri update endpoint (a
+`latest.json`, or a server that answers in Tauri's format; `{{target}}`,
+`{{arch}}` and `{{current_version}}` are filled in). Without it the endpoints of
+`plugins.updater.endpoints` are used.
+
+### Testing
+
+Playwright's `_electron.launch()` and `wdio-electron-service` start Electron
+itself, so they cannot drive a Tauri app. Use
+[tauri-driver](https://v2.tauri.app/develop/tests/webdriver/) with WebdriverIO
+or Selenium instead (Linux and Windows; there is no WebDriver for macOS's
+WKWebView):
+
+```bash
+cargo install tauri-driver --locked
+```
+
+On Linux also install `WebKitWebDriver` (`webkit2gtk-driver` on Debian and
+Ubuntu); on Windows, `msedgedriver` matching the installed WebView2. Build the
+app (`npm run tauri:build -- --debug --no-bundle`), start `tauri-driver` before
+the test session (WebdriverIO's `onPrepare` / `beforeSession` hooks) and point
+the capabilities at the binary:
+
+```js
+// wdio.conf.js
+export const config = {
+  hostname: '127.0.0.1',
+  port: 4444,
+  capabilities: [{ 'tauri:options': { application: './src-tauri/target/debug/my-app' } }],
+  // ...
+}
+```
+
+The main process runs in a hidden window (`electron-main.html`), which is a
+window to WebDriver too, and may be the one a session starts in: switch to the app's window first, for example with
+`browser.switchWindow(/index\.html/)`. In CI on Linux, run the tests under
+`xvfb-run -a` as Electron's testing guide does.
+
+Code that runs in the main process can also be tested inside the app, as
+[the kitchen sink](../apps/kitchen-sink) does: its checks run in the app and
+print their results, and `npm run kitchen-sink:smoke` runs them under
+`xvfb-run`.
 
 ## 6. Reading errors
 

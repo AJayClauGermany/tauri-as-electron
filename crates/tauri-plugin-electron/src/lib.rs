@@ -60,6 +60,8 @@ mod cookies;
 mod desktop_capturer;
 mod display_media;
 mod downloads;
+mod drag_out;
+mod dropped_files;
 mod features;
 #[cfg(desktop)]
 mod message_box;
@@ -93,10 +95,12 @@ mod permissions;
 mod power;
 #[cfg(all(desktop, feature = "power-monitor"))]
 mod power_monitor;
+mod render_process;
 #[cfg(feature = "safe-storage")]
 mod safe_storage;
 mod tls_auth;
 mod trusted_origins;
+mod updater_feed;
 mod views;
 mod web_request;
 mod windows;
@@ -475,6 +479,44 @@ fn handle_bridge<R: Runtime>(
                 501,
                 "text/plain",
                 b"enable the `dialog` feature of tauri-plugin-electron".to_vec(),
+            );
+        }
+        // `--inspect` / `--inspect-brk` or TAURI_ELECTRON_INSPECT: the main
+        // process' devtools are its debugger (asked by tauri-electron's
+        // `inspect.js` before the main script runs). `?wait=<ms>` answers
+        // after that long, so the page can wait synchronously for the
+        // inspector to attach (`--inspect-brk`).
+        "inspect" => {
+            if label != MAIN_LABEL {
+                respond(responder, 403, "text/plain", b"main process only".to_vec());
+                return;
+            }
+            let wait = request
+                .uri()
+                .query()
+                .and_then(|query| query.strip_prefix("wait="))
+                .and_then(|ms| ms.parse::<u64>().ok())
+                .unwrap_or(0)
+                .min(1000);
+            if wait > 0 {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                    respond_json(responder, 200, &json!({}));
+                });
+                return;
+            }
+            let mode = inspect_mode(
+                std::env::var("TAURI_ELECTRON_INSPECT").ok(),
+                std::env::args(),
+            );
+            let devtools = mode.is_some() && open_devtools(app.clone(), MAIN_LABEL.to_string());
+            if mode.is_some() && !devtools {
+                eprintln!("[tauri-electron] --inspect: the main process' devtools need a debug build or the `devtools` feature of tauri-plugin-electron");
+            }
+            respond_json(
+                responder,
+                200,
+                &json!({ "inspect": mode.is_some(), "brk": mode == Some(true), "devtools": devtools }),
             );
         }
         // app.getPath() before 'ready' (electron-store and others build their
@@ -962,11 +1004,15 @@ fn set_window_config<R: Runtime>(
     if webview.label() != MAIN_LABEL {
         return Err("windows are configured by the main process only".into());
     }
-    let node = config
-        .as_ref()
-        .and_then(|c| c.get("node"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // `nodeInWorker`: the page's Web Workers use Node, through the window's grant.
+    let flag = |name: &str| {
+        config
+            .as_ref()
+            .and_then(|c| c.get(name))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let node = flag("node") || flag("nodeInWorker");
     if node {
         node_windows::grant(webview.app_handle(), &label)?;
     } else {
@@ -989,6 +1035,30 @@ fn open_devtools<R: Runtime>(app: AppHandle<R>, label: String) -> bool {
     }
     let _ = (app, label);
     false
+}
+
+/// Debugging the main process (docs/ROADMAP.md E10): `Some(false)` for
+/// `--inspect[=…]` or `TAURI_ELECTRON_INSPECT=1`, `Some(true)` for
+/// `--inspect-brk[=…]` or `TAURI_ELECTRON_INSPECT=brk`. Arguments after `--`
+/// belong to the app and are not looked at.
+fn inspect_mode(env: Option<String>, args: impl IntoIterator<Item = String>) -> Option<bool> {
+    let mut mode = match env.as_deref().map(str::trim) {
+        None | Some("" | "0" | "false") => None,
+        Some("brk" | "inspect-brk") => Some(true),
+        Some(_) => Some(false),
+    };
+    for arg in args.into_iter().skip(1) {
+        if arg == "--" {
+            break;
+        }
+        let name = arg.split('=').next().unwrap_or_default();
+        match name {
+            "--inspect-brk" => mode = Some(true),
+            "--inspect" if mode.is_none() => mode = Some(false),
+            _ => {}
+        }
+    }
+    mode
 }
 
 #[tauri::command]
@@ -1752,7 +1822,11 @@ impl Builder {
                 trusted_origins::set_trusted_renderer,
                 os_integration::set_window_opacity,
                 os_integration::file_icon,
-                os_integration::resolve_host
+                os_integration::resolve_host,
+                render_process::crash_renderer,
+                dropped_files::read_dropped_file,
+                drag_out::start_drag,
+                updater_feed::check_update_feed
             ])
             .setup(move |app, _api| {
                 app.manage(SharedBridge::default());
@@ -1763,6 +1837,7 @@ impl Builder {
                 app.manage(views::Views::default());
                 app.manage(web_request::WebRequests::default());
                 app.manage(tls_auth::TlsAuth::default());
+                app.manage(dropped_files::DroppedFiles::default());
                 #[cfg(all(desktop, feature = "power-save-blocker"))]
                 app.manage(power::Blockers::default());
                 #[cfg(all(desktop, feature = "notification"))]
@@ -1824,7 +1899,20 @@ impl Builder {
                     label,
                     event: tauri::WindowEvent::Destroyed,
                     ..
-                } => node_window_closed(label),
+                } => {
+                    node_window_closed(label);
+                    dropped_files::forget(app, label);
+                }
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::DragDrop(drop),
+                    ..
+                } => dropped_files::on_drag_drop(app, label, drop),
+                tauri::RunEvent::WebviewEvent {
+                    label,
+                    event: tauri::WebviewEvent::DragDrop(drop),
+                    ..
+                } => dropped_files::on_drag_drop(app, label, drop),
                 _ => {
                     let _ = app;
                 }
@@ -1894,6 +1982,37 @@ pub fn init<R: Runtime>() -> TauriPlugin<R, Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn inspect_mode_from_arguments_and_environment() {
+        let args = |list: &[&str]| -> Vec<String> {
+            std::iter::once("app")
+                .chain(list.iter().copied())
+                .map(String::from)
+                .collect()
+        };
+        assert_eq!(super::inspect_mode(None, args(&[])), None);
+        assert_eq!(super::inspect_mode(Some("0".into()), args(&[])), None);
+        assert_eq!(
+            super::inspect_mode(Some("1".into()), args(&[])),
+            Some(false)
+        );
+        assert_eq!(
+            super::inspect_mode(Some("brk".into()), args(&[])),
+            Some(true)
+        );
+        assert_eq!(super::inspect_mode(None, args(&["--inspect"])), Some(false));
+        assert_eq!(
+            super::inspect_mode(None, args(&["--inspect=9229"])),
+            Some(false)
+        );
+        assert_eq!(
+            super::inspect_mode(None, args(&["--inspect-brk=0.0.0.0:9229"])),
+            Some(true)
+        );
+        assert_eq!(super::inspect_mode(None, args(&["--", "--inspect"])), None);
+        assert_eq!(super::inspect_mode(None, args(&["--inspector"])), None);
+    }
+
     use super::schemes_from_json;
 
     #[test]

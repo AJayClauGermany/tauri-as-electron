@@ -238,6 +238,8 @@ export function start(loadRuntime) {
   scope.addEventListener('message', (event) => {
     const data = event.data
     if (!data || typeof data !== 'object' || !(ENVELOPE in data)) return
+    // The runtime's own messages: not for the script's listeners (a Web Worker's `onmessage`).
+    event.stopImmediatePropagation()
     activity++
     switch (data[ENVELOPE]) {
       case 'init':

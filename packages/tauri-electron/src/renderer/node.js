@@ -14,8 +14,12 @@
  */
 import { installNodeLayer } from '../node/install.js'
 import { windowConfig } from './window-config.js'
+import { installNodeWorkers } from './node-workers.js'
 
 /** Whether this page got the Node layer. */
 export const hasNode = Boolean(windowConfig()?.node)
+/** Whether this page's Web Workers get it (`nodeIntegrationInWorker`, ./node-workers.js). */
+export const nodeInWorker = Boolean(windowConfig()?.nodeInWorker)
 
 if (hasNode) installNodeLayer({ timers: false })
+if (nodeInWorker) installNodeWorkers()

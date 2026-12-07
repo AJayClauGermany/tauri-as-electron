@@ -4,14 +4,17 @@
  * Electron's flow (check -> download automatically -> 'update-downloaded'
  * -> quitAndInstall()) maps directly onto Tauri's check() / download() /
  * install(). The update server and signing key come from `plugins.updater`
- * in tauri.conf.json (and the `updater` feature of tauri-plugin-electron must be on);
- * setFeedURL() is recorded for getFeedURL() and the event arguments only.
+ * in tauri.conf.json (and the `updater` feature of tauri-plugin-electron must be on).
+ * setFeedURL({ url }) checks that URL instead of the configured endpoints
+ * (a Tauri update endpoint: a `latest.json`, or a server answering Tauri's
+ * format; `{{target}}`, `{{arch}}` and `{{current_version}}` are filled in);
+ * the public key still comes from tauri.conf.json.
  */
-import { check } from '@tauri-apps/plugin-updater'
+import { check, Update } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { EventEmitter, createEvent } from '../internal/emitter.js'
 import { warnOnce } from '../internal/runtime.js'
-import { hasFeature, featureError } from '../internal/native.js'
+import { hasFeature, featureError, hasNativePlugin, native } from '../internal/native.js'
 
 class AutoUpdater extends EventEmitter {
   constructor() {
@@ -26,7 +29,18 @@ class AutoUpdater extends EventEmitter {
     const opts = typeof options === 'string' ? { url: options } : options ?? {}
     this._feedURL = String(opts.url ?? '')
     this._headers = { ...(opts.headers ?? {}) }
-    warnOnce('autoUpdater.setFeedURL', 'autoUpdater.setFeedURL(): the update endpoints are read from `plugins.updater.endpoints` in tauri.conf.json; the URL is only recorded.')
+    if (opts.serverType === 'default' || /update\.electronjs\.org/.test(this._feedURL)) {
+      warnOnce('autoUpdater.setFeedURL:squirrel', `autoUpdater.setFeedURL('${this._feedURL}'): Squirrel feeds (update.electronjs.org, RELEASES) are not Tauri update endpoints. Point it at a latest.json (tauri-action publishes one with each GitHub release), see docs/MIGRATING.md.`)
+    }
+  }
+
+  /** Tauri's check(), against the feed URL when one was set. */
+  async _check() {
+    if (this._feedURL && hasNativePlugin()) {
+      const metadata = await native('check_update_feed', { endpoints: [this._feedURL], headers: Object.entries(this._headers).map(([k, v]) => [k, String(v)]) })
+      return metadata ? new Update(metadata) : null
+    }
+    return check({ headers: this._headers })
   }
 
   getFeedURL() {
@@ -45,7 +59,7 @@ class AutoUpdater extends EventEmitter {
     this.emit('checking-for-update', createEvent())
     try {
       if (!hasFeature('updater')) throw featureError('autoUpdater', 'updater')
-      const update = await check({ headers: this._headers })
+      const update = await this._check()
       if (!update) {
         this.emit('update-not-available', createEvent())
         return
