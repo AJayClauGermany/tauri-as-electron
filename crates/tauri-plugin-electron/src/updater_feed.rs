@@ -20,7 +20,10 @@ pub async fn check_update_feed<R: Runtime>(
 
     let urls = endpoints
         .iter()
-        .map(|url| url.parse::<tauri::Url>().map_err(|e| format!("invalid feed URL {url}: {e}")))
+        .map(|url| {
+            url.parse::<tauri::Url>()
+                .map_err(|e| format!("invalid feed URL {url}: {e}"))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let mut builder = webview
         .app_handle()
@@ -42,7 +45,11 @@ pub async fn check_update_feed<R: Runtime>(
     let Some(update) = update else {
         return Ok(None);
     };
-    let date = update.raw_json.get("pub_date").cloned().unwrap_or(Value::Null);
+    let date = update
+        .raw_json
+        .get("pub_date")
+        .cloned()
+        .unwrap_or(Value::Null);
     let metadata = serde_json::json!({
         "currentVersion": update.current_version,
         "version": update.version,

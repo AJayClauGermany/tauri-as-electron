@@ -33,11 +33,9 @@
  * once, when it is opened. `readv` / `writev` are one read / one write.
  * `openAsBlob` reads the whole file.
  *
- * Not implemented yet (they throw NotImplementedError): `link`, `chown`.
- * Absent, because nothing here can do them correctly (no descriptor variants
- * of chmod / chown / utimes in Rust, and `utimes` follows symbolic links):
- * `fchmod`, `fchown`, `futimes`, `lchmod`, `lchown`, `lutimes`, `statfs`
- * (`fs.promises` has throwing `lchmod`, `lchown`, `lutimes`, `statfs`).
+ * `link`, `chown` / `lchown` / `fchown` (nothing to do on Windows, as in
+ * libuv), `fchmod`, `futimes`, `lutimes` and `statfs` are Rust's too.
+ * `lchmod` is macOS-only in Node and absent here (`fs.promises.lchmod` throws).
  */
 import { Buffer } from './buffer.js'
 import { native, hasFeature, featureError } from '../internal/native.js'
@@ -497,6 +495,27 @@ export class Dirent {
 
 const makeStats = (raw, bigint) => (bigint ? new BigIntStats(raw) : new Stats(raw))
 
+/** What fs.statfs() gives: the file system's block and inode counts. */
+export class StatFs {
+  constructor(raw = {}, bigint = false) {
+    for (const key of ['type', 'bsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree']) {
+      const value = Number(raw[key] ?? 0)
+      this[key] = bigint ? BigInt(Math.trunc(value)) : value
+    }
+  }
+}
+
+/** A uid / gid argument: an integer, -1 leaving it as it is. */
+function toId(value, name) {
+  if (typeof value !== 'number' || !Number.isInteger(value)) throw invalidArgType(name, 'of type number', value)
+  if (value < -1 || value > 0xffffffff) {
+    const error = new RangeError(`The value of "${name}" is out of range. It must be >= -1 and <= 4294967295. Received ${value}`)
+    error.code = 'ERR_OUT_OF_RANGE'
+    throw error
+  }
+  return value
+}
+
 // --- operations ------------------------------------------------------------------------------------
 //
 // Each operation validates its arguments and returns a plan: the Rust
@@ -722,6 +741,49 @@ const plans = {
     return { op: 'ftruncate', args: { fd: toFd(fd), len: Math.max(0, len) } }
   },
 
+  fchmod(fd, mode) {
+    if (mode === undefined || mode === null) throw invalidArgType('mode', 'of type number or an octal string', mode)
+    return { op: 'fchmod', args: { fd: toFd(fd), mode: toMode(mode, undefined) } }
+  },
+
+  fchown(fd, uid, gid) {
+    return { op: 'fchown', args: { fd: toFd(fd), uid: toId(uid, 'uid'), gid: toId(gid, 'gid') } }
+  },
+
+  futimes(fd, atime, mtime) {
+    return { op: 'futimes', args: { fd: toFd(fd), atime: toSeconds(atime, 'atime'), mtime: toSeconds(mtime, 'mtime') } }
+  },
+
+  link(existingPath, newPath) {
+    return {
+      op: 'link',
+      args: {
+        path: target(existingPath, { name: 'existingPath', syscall: 'link' }),
+        dest: target(newPath, { name: 'newPath', write: true, syscall: 'link' }),
+      },
+    }
+  },
+
+  chown(path, uid, gid, op = 'chown') {
+    return { op, args: { path: target(path, { write: true, syscall: op }), uid: toId(uid, 'uid'), gid: toId(gid, 'gid') } }
+  },
+
+  lchown(path, uid, gid) {
+    return plans.chown(path, uid, gid, 'lchown')
+  },
+
+  lutimes(path, atime, mtime) {
+    return {
+      op: 'lutimes',
+      args: { path: target(path, { write: true, syscall: 'lutime' }), atime: toSeconds(atime, 'atime'), mtime: toSeconds(mtime, 'mtime') },
+    }
+  },
+
+  statfs(path, options) {
+    const { bigint = false } = getOptions(options)
+    return { op: 'statfs', args: { path: target(path, { syscall: 'statfs' }) }, finish: (raw) => new StatFs(raw, bigint) }
+  },
+
   symlink(targetPath, path, type) {
     const link = toPathString(targetPath, 'target')
     return {
@@ -875,6 +937,14 @@ export const fstatSync = syncVariant('fstat')
 export const fsyncSync = syncVariant('fsync')
 export const fdatasyncSync = syncVariant('fdatasync')
 export const ftruncateSync = syncVariant('ftruncate')
+export const fchmodSync = syncVariant('fchmod')
+export const fchownSync = syncVariant('fchown')
+export const futimesSync = syncVariant('futimes')
+export const linkSync = syncVariant('link')
+export const chownSync = syncVariant('chown')
+export const lchownSync = syncVariant('lchown')
+export const lutimesSync = syncVariant('lutimes')
+export const statfsSync = syncVariant('statfs')
 export const readvSync = syncVariant('readv')
 export const writevSync = syncVariant('writev')
 export const opendirSync = syncVariant('opendir')
@@ -977,6 +1047,18 @@ export class FileHandle extends EventEmitter {
 
   truncate(len = 0) {
     return this._run('truncate', 'ftruncate', len)
+  }
+
+  chmod(mode) {
+    return this._run('chmod', 'fchmod', mode)
+  }
+
+  chown(uid, gid) {
+    return this._run('chown', 'fchown', uid, gid)
+  }
+
+  utimes(atime, mtime) {
+    return this._run('utimes', 'futimes', atime, mtime)
   }
 
   createReadStream(options) {
@@ -1230,6 +1312,11 @@ export const promises = {
   utimes: promiseVariant('utimes'),
   readlink: promiseVariant('readlink'),
   symlink: promiseVariant('symlink'),
+  link: promiseVariant('link'),
+  chown: promiseVariant('chown'),
+  lchown: promiseVariant('lchown'),
+  lutimes: promiseVariant('lutimes'),
+  statfs: promiseVariant('statfs'),
   opendir: promiseVariant('opendir'),
   async open(path, flags, mode) {
     return new FileHandle(await runAsync('fs.promises.open', plans.open(path, flags, mode)))
@@ -1237,12 +1324,7 @@ export const promises = {
   constants,
 }
 for (const [name, hint] of [
-  ['link', 'Hard links are not implemented yet.'],
-  ['chown', 'chown is not implemented yet.'],
-  ['lchown', 'lchown is not implemented yet.'],
-  ['lchmod', 'lchmod is not implemented yet.'],
-  ['lutimes', 'lutimes is not implemented yet.'],
-  ['statfs', 'statfs is not implemented yet.'],
+  ['lchmod', 'lchmod is only available on macOS in Node.'],
 ]) {
   const fail = notYet(`fs.promises.${name}`, hint)
   promises[name] = async (...args) => fail(...args)
@@ -1293,6 +1375,14 @@ export const fstat = callbackVariant('fstat')
 export const fsync = callbackVariant('fsync')
 export const fdatasync = callbackVariant('fdatasync')
 export const ftruncate = callbackVariant('ftruncate')
+export const fchmod = callbackVariant('fchmod')
+export const fchown = callbackVariant('fchown')
+export const futimes = callbackVariant('futimes')
+export const link = callbackVariant('link')
+export const chown = callbackVariant('chown')
+export const lchown = callbackVariant('lchown')
+export const lutimes = callbackVariant('lutimes')
+export const statfs = callbackVariant('statfs')
 export const readv = callbackVariant('readv')
 export const writev = callbackVariant('writev')
 export const opendir = callbackVariant('opendir')
@@ -1834,12 +1924,6 @@ export function openAsBlob(path, options = {}) {
   return runAsync('fs.openAsBlob', plans.readFile(path)).then((bytes) => new Blob([bytes], { type }))
 }
 
-// --- not implemented yet ---------------------------------------------------------------------------------------
-
-export const linkSync = notYet('fs.linkSync', 'Hard links are not implemented yet.')
-export const link = notYet('fs.link', 'Hard links are not implemented yet.')
-export const chownSync = notYet('fs.chownSync', 'chown is not implemented yet.')
-export const chown = notYet('fs.chown', 'chown is not implemented yet.')
 
 // --- default export: the module object, as require('fs') returns it -------------------------------------
 
@@ -1854,6 +1938,7 @@ const fs = {
   openSync, open, closeSync, close, readSync, read, writeSync, write, fstatSync, fstat, fsyncSync, fsync,
   fdatasyncSync, fdatasync, ftruncateSync, ftruncate, createReadStream, createWriteStream, watch, watchFile, unwatchFile, cpSync, cp,
   opendirSync, opendir, readvSync, readv, writevSync, writev, globSync, glob, openAsBlob, linkSync, link, chownSync, chown,
+  fchmodSync, fchmod, fchownSync, fchown, futimesSync, futimes, lchownSync, lchown, lutimesSync, lutimes, statfsSync, statfs, StatFs,
 }
 
 export default fs

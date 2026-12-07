@@ -211,7 +211,232 @@ pub fn run(op: &str, args: &Value, data: &[u8]) -> FsResult {
                 .map_err(|e| FsError::io(&e, "ftruncate", None, None))?;
             Ok(Output::Json(Value::Null))
         }
+        "link" => {
+            let (from, to) = (args.str("path")?, args.str("dest")?);
+            fs::hard_link(&from, &to)
+                .map_err(|e| FsError::io(&e, "link", Some(&from), Some(&to)))?;
+            Ok(Output::Json(Value::Null))
+        }
+        "chown" | "lchown" => chown(
+            op,
+            &args.str("path")?,
+            args.num("uid").unwrap_or(-1.0),
+            args.num("gid").unwrap_or(-1.0),
+        ),
+        "fchown" => {
+            let file = file("fchown", args.fd()?)?;
+            #[cfg(unix)]
+            std::os::unix::fs::fchown(
+                &*file,
+                id(args.num("uid").unwrap_or(-1.0)),
+                id(args.num("gid").unwrap_or(-1.0)),
+            )
+            .map_err(|e| FsError::io(&e, "fchown", None, None))?;
+            // Windows has no owners to change: libuv succeeds without doing anything.
+            #[cfg(not(unix))]
+            let _ = file;
+            Ok(Output::Json(Value::Null))
+        }
+        "fchmod" => {
+            let file = file("fchmod", args.fd()?)?;
+            let mode = args.num("mode").unwrap_or(0.0) as u32;
+            let fail = |e: io::Error| FsError::io(&e, "fchmod", None, None);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(fs::Permissions::from_mode(mode & !S_IFMT))
+                    .map_err(fail)?;
+            }
+            #[cfg(not(unix))]
+            {
+                let mut permissions = file.metadata().map_err(fail)?.permissions();
+                permissions.set_readonly(mode & 0o222 == 0);
+                file.set_permissions(permissions).map_err(fail)?;
+            }
+            Ok(Output::Json(Value::Null))
+        }
+        "futimes" => {
+            let times = fs::FileTimes::new()
+                .set_accessed(to_system_time(args.num("atime").unwrap_or(0.0)))
+                .set_modified(to_system_time(args.num("mtime").unwrap_or(0.0)));
+            file("futime", args.fd()?)?
+                .set_times(times)
+                .map_err(|e| FsError::io(&e, "futime", None, None))?;
+            Ok(Output::Json(Value::Null))
+        }
+        "lutimes" => lutimes(
+            &args.str("path")?,
+            args.num("atime").unwrap_or(0.0),
+            args.num("mtime").unwrap_or(0.0),
+        ),
+        "statfs" => statfs(&args.str("path")?),
         other => Err(FsError::invalid(format!("unknown fs operation `{other}`"))),
+    }
+}
+
+/// A uid / gid from JavaScript: -1 (Node's "leave it") is `None`.
+#[cfg(unix)]
+fn id(value: f64) -> Option<u32> {
+    (value >= 0.0).then_some(value as u32)
+}
+
+fn chown(op: &str, path: &str, uid: f64, gid: f64) -> FsResult {
+    #[cfg(unix)]
+    {
+        let result = if op == "lchown" {
+            std::os::unix::fs::lchown(path, id(uid), id(gid))
+        } else {
+            std::os::unix::fs::chown(path, id(uid), id(gid))
+        };
+        result.map_err(|e| FsError::io(&e, op, Some(path), None))?;
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows: libuv only checks that the file is there.
+        let _ = (uid, gid);
+        fs::symlink_metadata(path).map_err(|e| FsError::io(&e, op, Some(path), None))?;
+    }
+    Ok(Output::Json(Value::Null))
+}
+
+/// utimes of the link itself, not of what it points to.
+fn lutimes(path: &str, atime: f64, mtime: f64) -> FsResult {
+    let fail = |e: io::Error| FsError::io(&e, "lutime", Some(path), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(std::ffi::OsStr::new(path).as_bytes())
+            .map_err(|_| FsError::invalid("path contains a NUL byte"))?;
+        let spec = |seconds: f64| libc::timespec {
+            tv_sec: seconds.floor() as libc::time_t,
+            tv_nsec: ((seconds - seconds.floor()) * 1e9) as _,
+        };
+        let times = [spec(atime), spec(mtime)];
+        // SAFETY: a NUL-terminated path and two timespecs, as utimensat(2) takes.
+        let result = unsafe {
+            libc::utimensat(
+                libc::AT_FDCWD,
+                c_path.as_ptr(),
+                times.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result != 0 {
+            return Err(fail(io::Error::last_os_error()));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES; backup semantics (directories) and the reparse point itself.
+        let file = OpenOptions::new()
+            .access_mode(0x100)
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(path)
+            .map_err(fail)?;
+        let times = fs::FileTimes::new()
+            .set_accessed(to_system_time(atime))
+            .set_modified(to_system_time(mtime));
+        file.set_times(times).map_err(fail)?;
+    }
+    Ok(Output::Json(Value::Null))
+}
+
+/// fs.statfs: Node's StatFs fields.
+fn statfs(path: &str) -> FsResult {
+    let fail = |e: io::Error| FsError::io(&e, "statfs", Some(path), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(std::ffi::OsStr::new(path).as_bytes())
+            .map_err(|_| FsError::invalid("path contains a NUL byte"))?;
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        ))]
+        {
+            // SAFETY: statfs(2) fills the zeroed struct for a NUL-terminated path.
+            let mut buf: libc::statfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statfs(c_path.as_ptr(), &mut buf) } != 0 {
+                return Err(fail(io::Error::last_os_error()));
+            }
+            return Ok(Output::Json(json!({
+                "type": buf.f_type as f64,
+                "bsize": buf.f_bsize as f64,
+                "blocks": buf.f_blocks as f64,
+                "bfree": buf.f_bfree as f64,
+                "bavail": buf.f_bavail as f64,
+                "files": buf.f_files as f64,
+                "ffree": buf.f_ffree as f64,
+            })));
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        )))]
+        {
+            // SAFETY: statvfs(3) fills the zeroed struct for a NUL-terminated path.
+            let mut buf: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(c_path.as_ptr(), &mut buf) } != 0 {
+                return Err(fail(io::Error::last_os_error()));
+            }
+            return Ok(Output::Json(json!({
+                "type": 0,
+                "bsize": buf.f_frsize as f64,
+                "blocks": buf.f_blocks as f64,
+                "bfree": buf.f_bfree as f64,
+                "bavail": buf.f_bavail as f64,
+                "files": buf.f_files as f64,
+                "ffree": buf.f_ffree as f64,
+            })));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceW;
+        // libuv asks for the volume of the path (a file's folder works too).
+        fs::metadata(path).map_err(fail)?;
+        let dir = if Path::new(path).is_dir() {
+            Path::new(path).to_path_buf()
+        } else {
+            Path::new(path)
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_path_buf()
+        };
+        let mut root: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        if root.last() != Some(&(b'\\' as u16)) {
+            root.push(b'\\' as u16);
+        }
+        root.push(0);
+        let (mut sectors, mut bytes, mut free, mut total) = (0u32, 0u32, 0u32, 0u32);
+        // SAFETY: a NUL-terminated wide path and four out-parameters.
+        unsafe {
+            GetDiskFreeSpaceW(
+                PCWSTR(root.as_ptr()),
+                Some(&mut sectors),
+                Some(&mut bytes),
+                Some(&mut free),
+                Some(&mut total),
+            )
+        }
+        .map_err(|e| fail(io::Error::from_raw_os_error(e.code().0 & 0xFFFF)))?;
+        let bsize = sectors as f64 * bytes as f64;
+        Ok(Output::Json(json!({
+            "type": 0,
+            "bsize": bsize,
+            "blocks": total as f64,
+            "bfree": free as f64,
+            "bavail": free as f64,
+            "files": 0,
+            "ffree": 0,
+        })))
     }
 }
 
@@ -1099,6 +1324,74 @@ mod tests {
         ));
         let stats = json_of(call("stat", json!({ "path": copy }), &[]));
         assert_eq!(stats["mtimeMs"].as_f64().unwrap().round(), 2_000_500.0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn links_owners_times_and_statfs() {
+        let dir = temp_dir();
+        let file = display(dir.join("f"));
+        fs::write(&file, "x").unwrap();
+        let linked = display(dir.join("hard"));
+        json_of(call("link", json!({ "path": file, "dest": linked }), &[]));
+        assert_eq!(fs::read_to_string(&linked).unwrap(), "x");
+        let error = call("link", json!({ "path": file, "dest": linked }), &[])
+            .err()
+            .unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.syscall.as_str()),
+            ("EEXIST", "link")
+        );
+        // Owners left as they are (-1): allowed for anyone.
+        json_of(call(
+            "chown",
+            json!({ "path": file, "uid": -1, "gid": -1 }),
+            &[],
+        ));
+        json_of(call(
+            "lchown",
+            json!({ "path": file, "uid": -1, "gid": -1 }),
+            &[],
+        ));
+        #[cfg(unix)]
+        {
+            let link = display(dir.join("sym"));
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            json_of(call(
+                "lutimes",
+                json!({ "path": link, "atime": 1000, "mtime": 3000.25 }),
+                &[],
+            ));
+            let own = json_of(call("lstat", json!({ "path": link }), &[]));
+            assert_eq!(own["mtimeMs"].as_f64().unwrap().round(), 3_000_250.0);
+            let target = json_of(call("stat", json!({ "path": link }), &[]));
+            assert_ne!(target["mtimeMs"].as_f64().unwrap().round(), 3_000_250.0);
+        }
+        let flags = json!({ "read": true, "write": true });
+        let fd = json_of(call("open", json!({ "path": file, "flags": flags }), &[]));
+        json_of(call("fchmod", json!({ "fd": fd, "mode": 0o600 }), &[]));
+        json_of(call(
+            "fchown",
+            json!({ "fd": fd, "uid": -1, "gid": -1 }),
+            &[],
+        ));
+        json_of(call(
+            "futimes",
+            json!({ "fd": fd, "atime": 5, "mtime": 7 }),
+            &[],
+        ));
+        let stats = json_of(call("fstat", json!({ "fd": fd }), &[]));
+        assert_eq!(stats["mtimeMs"].as_f64().unwrap().round(), 7000.0);
+        #[cfg(unix)]
+        assert_eq!(stats["mode"].as_u64().unwrap() & 0o777, 0o600);
+        json_of(call("close", json!({ "fd": fd }), &[]));
+        let info = json_of(call("statfs", json!({ "path": file }), &[]));
+        assert!(info["bsize"].as_f64().unwrap() > 0.0 && info["blocks"].as_f64().unwrap() > 0.0);
+        let missing = display(dir.join("missing"));
+        let error = call("statfs", json!({ "path": missing }), &[])
+            .err()
+            .unwrap();
+        assert_eq!(error.code.as_str(), "ENOENT");
         fs::remove_dir_all(dir).unwrap();
     }
 
