@@ -34,6 +34,7 @@ import { ipcRenderer } from './ipc-renderer.js'
 import { installWebNotification } from './web-notification.js'
 import { rewriteStyleElement, rewriteLinkedSheet } from './titlebar-env.js'
 import { runBeforeUnload } from './before-unload.js'
+import { preloadRuns } from './preload-gate.js'
 
 installProcessShim()
 // Electron's sandboxed preloads get `global` (an alias of globalThis) besides require and process.
@@ -607,6 +608,8 @@ if (isRenderer) {
   // Pages with the bootstrap draw their own window chrome (./remote-chrome.js stays out).
   Object.defineProperty(window, '__TAURI_ELECTRON_BOOTSTRAP__', { value: true, configurable: true })
   const config = windowConfig()
+  // Which of the bundled preloads this window runs (./preload-gate.js; the plugin wraps them).
+  Object.defineProperty(globalThis, '__TAURI_ELECTRON_PRELOAD_RUNS__', { value: (file, all) => preloadRuns(file, all, config), configurable: true })
   if (config) {
     applyProcessInfo(config, {
       type: 'renderer',

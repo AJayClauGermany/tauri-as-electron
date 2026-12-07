@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import tauriElectron, { rewritePathGlobals, moduleScripts, commonjsForDev, NODE_BUILTINS } from '../vite.js'
 
 describe('rewritePathGlobals', () => {
@@ -295,5 +295,53 @@ describe('commonjsForDev', () => {
     expect(await commonjsForDev(`export const x = 1\n// module.exports = x\nconsole.log("require('./a')")`, () => true)).toBeNull()
     expect(await commonjsForDev(`import x from 'y'\nmodule.exports = x`, () => true)).toBeNull()
     expect(await commonjsForDev(`import fs = require('fs')\nimport y = require('./y')`, () => true)).toBeNull()
+  })
+})
+
+describe('per-window preloads (E19)', () => {
+  it('wraps a preload so that it runs only in the windows that name it', async () => {
+    const { gatePreload } = await import('../bundler/preload-gate.js')
+    const code = "import { contextBridge } from 'electron'\nimport './side.js';\nconst x = 1\nfunction f() { return x }\ncontextBridge.exposeInMainWorld('api', { f })\n"
+    const out = await gatePreload(code, 'src/preloadMain.js', ['src/preloadMain.js', 'src/preloadSecondary.js'])
+    const lines = out.split('\n')
+    expect(lines[0]).toBe("import { contextBridge } from 'electron';")
+    expect(lines[1]).toBe("import './side.js';")
+    expect(lines[2]).toBe('if (globalThis.__TAURI_ELECTRON_PRELOAD_RUNS__?.("src/preloadMain.js", ["src/preloadMain.js","src/preloadSecondary.js"]) !== false) {')
+    expect(out).toContain("contextBridge.exposeInMainWorld('api', { f })")
+    // Runs: no import left in the block.
+    expect(out.slice(out.indexOf('!== false) {'))).not.toMatch(/^import /m)
+    // A preload with exports is left alone.
+    expect(await gatePreload('export const a = 1', 'p.js', ['p.js'])).toBeNull()
+  })
+
+  it('transforms the configured preloads, TypeScript included, and nothing else', async () => {
+    const p = plugin({ preload: ['test/fixtures/preload-gate.ts'] })
+    const file = `${process.cwd()}/test/fixtures/preload-gate.ts`
+    const out = await p.transform("import { ipcRenderer } from 'electron'\nconst n: number = 2\ndeclare global { interface Window { n: number } }\nipcRenderer.send('n', n)\n", file)
+    expect(out.code).toMatch(/^import \{ ipcRenderer \} from .electron.;/)
+    expect(out.code).toContain('__TAURI_ELECTRON_PRELOAD_RUNS__?.("test/fixtures/preload-gate.ts"')
+    expect(out.code).not.toContain(': number')
+    expect(await p.transform('const a = 1\n', `${process.cwd()}/test/fixtures/other.js`)).toBeNull()
+    const off = plugin({ preload: ['test/fixtures/preload-gate.ts'], perWindowPreloads: false })
+    expect(await off.transform('const a = 1\n', file)).toBeNull()
+  })
+})
+
+describe('preload-gate (renderer)', () => {
+  it('matches the main process path against the bundled preloads', async () => {
+    const { preloadRuns } = await import('../src/renderer/preload-gate.js')
+    const all = ['src/preloadMain.js', 'src/preloadSecondary.js']
+    const config = (preloads) => ({ preloads })
+    expect(preloadRuns('src/preloadMain.js', all, null)).toBe(true)
+    expect(preloadRuns('src/preloadMain.js', all, config(['/src/preloadMain.js']))).toBe(true)
+    expect(preloadRuns('src/preloadSecondary.js', all, config(['/src/preloadMain.js']))).toBe(false)
+    // Built name next to the main script (Forge: .vite/build/preload.js for src/preload.ts).
+    expect(preloadRuns('src/preload.ts', ['src/preload.ts'], config(['/app/.vite/build/preload.js']))).toBe(true)
+    expect(preloadRuns('src/preloadMain.js', all, config([]))).toBe(false)
+    // Unknown: all of them, with a warning.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(preloadRuns('src/preloadMain.js', all, config(['/elsewhere/unknown.js']))).toBe(true)
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
   })
 })

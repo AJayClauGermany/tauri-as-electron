@@ -1368,6 +1368,8 @@ export class BrowserWindow extends EventEmitter {
       webviewTag: Boolean(prefs.webviewTag),
       // Opened by window.open() from a page that holds its WindowProxy: `window.opener`.
       opener: Boolean(this._openerContents),
+      // The preloads this window runs: its own and its session's (../renderer/preload-gate.js).
+      preloads: [prefs.preload, ...(this._session?.getPreloads?.() ?? [])].filter((file) => typeof file === 'string' && file),
     }
   }
 

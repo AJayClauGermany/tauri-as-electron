@@ -62,6 +62,7 @@ import forkShared from './bundler/fork.cjs'
 import { buildForks } from './bundler/fork-vite.js'
 import trusted from './bundler/trusted.cjs'
 import { buildTrustedRenderer } from './bundler/trusted-vite.js'
+import { gatePreload } from './bundler/preload-gate.js'
 
 // Shared with the webpack / rspack plugin (webpack.cjs).
 const { TRUSTED_FILE, TRUSTED_URL, wantsTrustedRenderer, trustedPreloads } = trusted
@@ -324,6 +325,17 @@ function toPosix(p) {
   return p.split(path.sep).join('/')
 }
 
+/** TypeScript to JavaScript (with Vite's own transformer), or null. */
+async function transformScript(code, file) {
+  try {
+    const vite = await import('vite')
+    const transform = vite.transformWithOxc ?? vite.transformWithEsbuild
+    return (await transform(code, file)).code
+  } catch {
+    return null
+  }
+}
+
 /** The module id a page's injected `<script src>` points at, in dev and in build. */
 function virtualSrc(id, isDev) {
   // Dev: Vite serves ids that are not paths under /@id/ (null byte escaped).
@@ -370,6 +382,9 @@ function virtualSrc(id, isDev) {
  *   script. `'auto'`: when the Tauri configuration declares trusted origins.
  * @param {string|string[]|false} [options.trustedPreload] The preload(s) of pages of trusted
  *   origins, relative to the Vite root. Default: `preload`.
+ * @param {boolean} [options.perWindowPreloads=true] Run each preload only in the windows whose
+ *   `webPreferences.preload` (or session preloads) name it, as Electron does; `false` runs every
+ *   preload in every page.
  * @param {false|string[]} [options.resources] App files `fs` can read in a build (staged in
  *   src-tauri/electron-resources/app/): `false` for none, or project-relative files and folders.
  *   Default: every project file except dependencies, src-tauri, build output, dot-files and
@@ -395,6 +410,8 @@ export default function tauriElectron(options = {}) {
   const nested = options.__trustedRenderer ?? null
   let withTrusted = false
   let resolvedConfig = null
+  /** The app's preloads, of its pages and of trusted-origin pages, as the options name them. */
+  const allPreloads = () => [...new Set([...preloads, ...trustedPreloads(options.trustedPreload, preloads)])]
   const trustedOptions = () => ({ plugin: tauriElectron, options: { ...options, rendererNode: withRendererNode }, entry: VIRTUAL.trusted, resolved: resolvedConfig, dev: isDev })
 
   /** The hooks worker bundles need (Vite builds them with their own plugin list). */
@@ -649,6 +666,13 @@ export default function tauriElectron(options = {}) {
       if (!file.includes('/node_modules/') && file.startsWith(root) && mentionsPathGlobals(result)) {
         const relative = '/' + toPosix(path.relative(root, file))
         result = rewritePathGlobals(result, path.posix.dirname(relative), relative)
+      }
+      // A preload runs only in the windows that name it (webPreferences.preload, session preloads).
+      const preload = options.perWindowPreloads !== false && allPreloads().find((p) => path.resolve(root, p.replace(/^\/+/, '')) === path.resolve(file))
+      if (preload) {
+        const js = /\.[cm]?tsx?$/.test(file) ? (await transformScript(result, file)) : result
+        const gated = js === null ? null : await gatePreload(js, toPosix(preload).replace(/^\/+/, ''), allPreloads().map((p) => toPosix(p).replace(/^\/+/, '')))
+        if (gated !== null) result = gated
       }
       return result === code ? null : { code: result, map: null }
     },
