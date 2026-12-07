@@ -287,8 +287,10 @@ code runs into it, over the work.
   `stream`, `assert` fillers. Effort M.
   *Done. `EventEmitter#once` now registers through `on()` as Node's does: a
   stream did not start flowing on `once('data')` before. `v8.serialize`
-  uses its own format. Still missing: `lutimes`, `lchown`, `fchmod`,
-  `fchown`, `futimes`, `statfs`, `link`, `chown`.*
+  uses its own format. The rest came with wave E: `link`, `chown` /
+  `lchown` / `fchown` (no-ops on Windows, as in libuv), `fchmod`,
+  `futimes`, `lutimes`, `statfs` and the FileHandle's `chmod` / `chown` /
+  `utimes`. `lchmod` stays absent (macOS-only in Node).*
 - [x] **D5. Brotli in `zlib`.** The `brotli` crate Tauri compresses assets
   with, over the synchronous bridge. Effort S.
   *Done (`node_zlib.rs`, no feature); streams produce their output at the end.*
@@ -396,7 +398,7 @@ fiddles that depend on the item.
   missing file failing the build (Electron's first-app fiddle has one); and
   a dev server that refused tauri-electron's files when it sits outside the
   project (`--local`, `npm link`). Effort S.
-- [ ] **E6. Remote pages in a `BrowserWindow`.** A window that loads
+- [x] **E6. Remote pages in a `BrowserWindow`.** A window that loads
   `https://…` (four of the title-bar fiddles, `screen/fit-screen`) gets no
   bootstrap. So it has no drawn window controls, no drag regions,
   `executeJavaScript` / `insertCSS` never settle, and `reload()` and
@@ -405,14 +407,23 @@ fiddles that depend on the item.
   *Building block: the `view_eval` / `view_navigate` commands views already
   use (`views.rs`); the controls need either native buttons or window
   permissions for remote origins.*
-- [ ] **E7. The title-bar safe area.** `env(titlebar-area-x|y|width|height)`
+  *Done: pages without the bootstrap are driven from Rust (`view_eval`,
+  `view_navigate`): `executeJavaScript`, `insertCSS`, `reload()`, `stop()`,
+  navigation history, and `loadURL` in place. Frameless windows draw
+  `titleBarOverlay`'s controls and drag regions there with an
+  initialization script, and get a capability with only the window
+  commands it needs (move, minimize, maximize, close).*
+- [x] **E7. The title-bar safe area.** `env(titlebar-area-x|y|width|height)`
   falls back to its defaults (WebKit has no `env()` for it), and
   `navigator.windowControlsOverlay` on WebView2 is probably Chromium's own,
   inactive object. *Docs: custom-title-bar (`safe-area` fiddle).* Effort S.
   *Building block: the bootstrap already reads the pages' stylesheets for
   drag regions. Rewrite `env(titlebar-area-*)` to the `--titlebar-area-*`
   variables there, and replace an inactive `windowControlsOverlay`.*
-- [ ] **E8. `windowStatePersistence`.** Electron's built-in (experimental)
+  *Done: `env(titlebar-area-*)` in style sheets and `<style>` elements is
+  rewritten to the `--titlebar-area-*` variables (nested rules too), and an
+  inactive `windowControlsOverlay` (WebView2) is replaced.*
+- [x] **E8. `windowStatePersistence`.** Electron's built-in (experimental)
   window state: `name` + `windowStatePersistence: true`,
   `BaseWindow.clearPersistedState(name)`, `'persisted-state-restored'`.
   *Docs: window-state-persistence.* Effort S–M.
@@ -420,13 +431,20 @@ fiddles that depend on the item.
   under `userData` on `resized` / `moved` / `close`, and checked against
   `screen.getAllDisplays()` on restore (or tauri-plugin-window-state, keyed
   by name).*
-- [ ] **E9. Cancelling a close from the page.** `window.onbeforeunload =
+  *Done (`src/main/window-state.js`): saved in the main page's
+  localStorage per `name`, restored before the native window exists and
+  fitted to the displays there are now; `'persisted-state-restored'`;
+  duplicate names throw.*
+- [x] **E9. Cancelling a close from the page.** `window.onbeforeunload =
   (e) => { e.returnValue = false }` and `webContents` `will-prevent-unload`.
   This is the "unsaved changes" pattern. *Docs: browser-window (`close`
   event).* Effort S–M.
   *Building block: on a close request, the bootstrap runs `beforeunload` in
   the page and the window stays open if it was cancelled.*
-- [ ] **E10. Debugging the main process.** There is no `--inspect`. The
+  *Done: a close request runs `beforeunload` in the page first;
+  `will-prevent-unload` is emitted and `preventDefault()` lets the window
+  close after all.*
+- [x] **E10. Debugging the main process.** There is no `--inspect`. The
   hidden `electron-main` window's devtools are the debugger, but nothing
   opens them or says so. *Docs: debugging-main-process,
   application-debugging, debugging-vscode.* Effort S.
@@ -434,6 +452,8 @@ fiddles that depend on the item.
   opens `electron-main`'s devtools at start-up (`open_devtools`), `-brk`
   adds a `debugger` statement before the main script; document it in
   MIGRATING.*
+  *Done as planned (`tauri-electron/inspect`, imported first in the main
+  page). MIGRATING.md has the usage.*
 - [x] **E11. `process.versions` in preloads.** Tutorial part 3, Forge's and
   electron-vite's starter pages print `process.versions.chrome / node /
   electron`, and all three were `undefined` in a sandboxed preload.
@@ -448,21 +468,32 @@ fiddles that depend on the item.
   layer: in a sandboxed window the page shares the preload's world, and
   libraries take `process.versions.node` to mean the Node built-ins are
   there, so tutorial part 3 still prints "undefined" for Node.*
-- [ ] **E12. Files in and out of the window.** `webContents.startDrag` does
+- [x] **E12. Files in and out of the window.** `webContents.startDrag` does
   nothing, and dropped `File` objects are empty (`webUtils.getPathForFile`
   works; `file.text()` and `FileReader` read nothing). *Docs:
   native-file-drag-drop.* Effort M.
   *Building block: CrabNebula's `drag` crate for dragging out (not an official
   plugin), and reading dropped files' contents through the `node-fs`
   bridge.*
-- [ ] **E13. Menu fidelity.** Ignored: `before` / `after` /
+  *Done: `startDrag({ file(s), icon })` with the `drag` crate (default
+  feature `start-drag`); dropped `File`s carry their contents, read in Rust
+  (`read_dropped_file`, only for paths dropped on that webview, up to
+  512 MiB).*
+- [x] **E13. Menu fidelity.** Ignored: `before` / `after` /
   `beforeGroupContaining` / `afterGroupContaining`, setting `visible` after
   building, and hidden items' accelerators (Electron keeps them working).
   Accelerators muda cannot parse (`Shift+!`, `numdiv`, …) are dropped without
   a warning. On macOS the `window` and `help` roles are not the system's, and
   there is no `recentDocuments` role. *Docs: menus, application-menu,
   keyboard-shortcuts, recent-documents.* Effort M.
-- [ ] **E14. Updates and publishing.** Tutorial part 6 (`update-electron-app`,
+  *Done, except macOS's system `window` / `help` menus and
+  `recentDocuments` (E17): Electron's template ordering (separators folded,
+  groups merged and sorted), `visible` changed after building (the native
+  item is removed and re-inserted), hidden items' accelerators matched in
+  `before-input-event`, more key names mapped (`numadd`, `num0`, `Shift+!`)
+  and a warning, instead of a menu that fails to build, for keys Tauri
+  cannot parse.*
+- [x] **E14. Updates and publishing.** Tutorial part 6 (`update-electron-app`,
   update.electronjs.org, Forge's GitHub publisher) has no direct equivalent:
   Tauri's updater wants signed artifacts and a `latest.json`. *Docs:
   tutorial part 6, updates.* Effort M.
@@ -470,38 +501,62 @@ fiddles that depend on the item.
   and checks a GitHub release's `latest.json` (tauri-action publishes one)
   through `autoUpdater`, `setFeedURL({ url })` at runtime (the Rust updater
   builder takes endpoints), and a publishing guide.*
-- [ ] **E15. Testing.** Playwright's `_electron.launch` and
+  *Done: `update-electron-app` aliased (GitHub release `latest.json`, or
+  `<baseUrl>/latest.json`; repository from package.json),
+  `autoUpdater.setFeedURL({ url })` checks that URL (`check_update_feed`),
+  and MIGRATING.md's "Updates" walks through keys, tauri-action and the
+  tutorial's code.*
+- [x] **E15. Testing.** Playwright's `_electron.launch` and
   `wdio-electron-service` cannot drive a Tauri app. *Docs: automated-testing,
   testing-on-headless-ci.* Effort S (docs).
   *Building block: tauri-driver with WebdriverIO (Linux and Windows), plus
   `xvfb-run`, which the docs already use for CI.*
-- [ ] **E16. `setIgnoreMouseEvents(true, { forward: true })`.** `forward` is
+  *Done: MIGRATING.md's "Testing" (tauri-driver, WebdriverIO, the hidden
+  main window, `xvfb-run`). Not run here: the container has no
+  `WebKitWebDriver`.*
+- [x] **E16. `setIgnoreMouseEvents(true, { forward: true })`.** `forward` is
   dropped, so the tutorial's pattern (stop ignoring on `mouseenter`) leaves
   the window click-through for good. *Docs: custom-window-interactions.*
   Effort M.
   *Building block: poll the cursor (`getCursorScreenPoint`) while ignoring,
   and synthesize mouse moves for the element under it.*
+  *Done: the cursor is polled every 33 ms while ignoring, and the page gets
+  `mouseover` / `mouseenter` / `mousemove` / `mouseleave` for the element
+  under it.*
 - [ ] **E17. macOS items the tutorials show.** Transparent windows need
   `macOSPrivateApi` in `tauri.conf.json` (the template does not set it, and
   `vibrancy` does not turn on transparency). Also missing: `app.dock.setMenu`,
   `dock.bounce` / `setIcon`, `setRepresentedFilename` /
   `setDocumentEdited`, and the window and help menus. *Docs: macos-dock,
   represented-file, custom-window-styles.* Effort M (needs a Mac).
-- [ ] **E18. `render-process-gone`.** Electron's crash-recovery pattern
+- [x] **E18. `render-process-gone`.** Electron's crash-recovery pattern
   ("reload after a crash") never fires. *Docs: crash-reporting.* Effort M.
   *Building block: WebKitGTK's `web-process-terminated`, WebView2's
   `ProcessFailed`. macOS is harder: wry owns the navigation delegate.*
-- [ ] **E19. Per-window preloads.** Every preload runs in every window, so
+  *Done for Linux and Windows (`render_process.rs`): `render-process-gone`
+  with `reason` / `exitCode`, `unresponsive` (WebView2), `isCrashed()`,
+  `forcefullyCrashRenderer()` (Linux), and `reload()` after a crash.*
+- [x] **E19. Per-window preloads.** Every preload runs in every window, so
   message-ports' `preloadMain.js` / `preloadSecondary.js` both run in both.
   *Docs: message-ports, process-model.* Effort L (design: the page needs to
   know its preload synchronously, before its scripts run).
+  *Done (Vite plugin): each preload's code is wrapped, its imports left on
+  top, to run only where the window's `webPreferences.preload` or session
+  preloads name it (by path, else by file name). `perWindowPreloads: false`
+  goes back to every preload everywhere; webpack already has per-page
+  preloads.*
 - [ ] **E20. `nodeIntegrationInWorker`.** *Docs: multithreading.* Effort M
   (the `worker_threads` worker runtime, started for `new Worker()` in those
   windows).
-- [ ] **E21. `window.open`.** It returns `null`, and in remote pages it skips
+- [x] **E21. `window.open`.** It returns `null`, and in remote pages it skips
   `setWindowOpenHandler`. *Docs: web-embeds, security (#14).* Effort M–L
   (tauri 2.12's `on_new_window` for remote pages; a real window object
   needs `NewWindowResponse::Create`).
+  *Done: `window.open` returns a proxy (`postMessage`, `close`, `closed`,
+  `focus`, `location`) and the opened page has `window.opener`; messages go
+  through the main process with Electron's `targetOrigin` rules. Remote
+  pages' `window.open` reaches `setWindowOpenHandler` (`on_new_window`).
+  Opened windows close with their opener unless `outlivesOpener`.*
 - [ ] **E22. Windows taskbar extras.** `setThumbarButtons`,
   `app.setUserTasks` / `setJumpList`. *Docs: windows-taskbar.* Effort L
   (`ITaskbarList3`, `ICustomDestinationList`).
@@ -530,7 +585,7 @@ whether it belongs to the experimental engine work):
 - **Verification on Windows and macOS.** Most native code for them is
   compile-checked only (Windows) or not even that (macOS).
 - **Node**: `http2` (needed by `@grpc/grpc-js`), `SharedArrayBuffer` in
-  workers, the `fs` functions listed under D4, `X509Certificate`.
+  workers, `X509Certificate`.
 - **Engine-level features** with no counterpart in WebKit / WebView2, the
   candidates for an embedded-Chromium variant: Chrome extensions
   (`session.loadExtension`, devtools extensions), `webContents.debugger`

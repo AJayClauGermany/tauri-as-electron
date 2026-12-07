@@ -48,12 +48,12 @@ a system webview.
 | `features/navigation-history` | ✅ | Needs the `child-webviews` feature (it uses `BrowserView`). |
 | `features/recent-documents` | 🟡 | The list is kept by the app, not the system's. |
 | `features/represented-file` | 🟡 | macOS only, and not applied there yet. |
-| `features/drag-and-drop` | 🟡 | `webContents.startDrag` (dragging a file out of the window) does nothing ([E12](ROADMAP.md#wave-e-electrons-own-docs)). |
+| `features/drag-and-drop` | ✅ | `webContents.startDrag` with the default `start-drag` feature ([E12](ROADMAP.md#wave-e-electrons-own-docs)); not re-run after the change. |
 | `features/offscreen-rendering` | 🚫 | No `paint` events. |
 | `features/web-bluetooth`, `web-hid`, `web-serial`, `web-usb` | 🚫 | WebKit has none of these APIs. |
 | `features/window-customization/custom-title-bar/*` (local pages) | ✅ | Window controls drawn for `titleBarOverlay`. Before this pass they were missing because of the CSP (see below). |
-| `…/safe-area` | 🟡 | `env(titlebar-area-*)` is not supported; use the `--titlebar-area-*` CSS variables ([E7](ROADMAP.md#wave-e-electrons-own-docs)). |
-| `…/native-window-controls`, `remove-title-bar`, `starter-code`, `custom-window-styles/frameless-windows` | 🟡 | They load `https://example.com`. A remote page gets no drawn window controls and no drag regions ([E6](ROADMAP.md#wave-e-electrons-own-docs)). |
+| `…/safe-area` | ✅ | `env(titlebar-area-*)` is rewritten to the `--titlebar-area-*` variables ([E7](ROADMAP.md#wave-e-electrons-own-docs)). |
+| `…/native-window-controls`, `remove-title-bar`, `starter-code`, `custom-window-styles/frameless-windows` | ✅ | They load `https://example.com`: remote pages get the drawn window controls and drag regions too ([E6](ROADMAP.md#wave-e-electrons-own-docs)); checked in the kitchen sink, the fiddles not re-run. |
 | `features/window-customization/custom-window-styles/transparent-windows` | ✅ | Linux. macOS needs Tauri's `macOSPrivateApi` ([E17](ROADMAP.md#wave-e-electrons-own-docs)). |
 | `menus/context-menu/dom`, `web-contents` | ✅ | |
 | `menus/tray-menu` | ✅ | |
@@ -123,22 +123,25 @@ the roadmap.
   Node ([E11](ROADMAP.md#wave-e-electrons-own-docs)). The bundler plugins'
   `electronVersions: false` leaves `electron` and `chrome` out.
 - **One world per page.** `contextIsolation` is not a separate JavaScript
-  world, so the page can reach what the preload can. Every preload runs in
-  every window: `webPreferences.preload` does not select a preload per window
-  ([E19](ROADMAP.md#wave-e-electrons-own-docs)). See the security notes in
-  [API-COVERAGE](API-COVERAGE.md).
+  world, so the page can reach what the preload can. List every preload in
+  the bundler plugin's `preload` option; `webPreferences.preload` then picks
+  which run in each window ([E19](ROADMAP.md#wave-e-electrons-own-docs)). See
+  the security notes in [API-COVERAGE](API-COVERAGE.md).
 - **Commands.** `npm start` (`electron .`) becomes `npm run tauri:dev`.
   `electron-forge make` and `publish` become `tauri build` plus Tauri's
   bundler configuration.
-- **Updates.** `update-electron-app` and update.electronjs.org serve
-  Squirrel feeds. Tauri's updater needs signed artifacts and its own
-  `latest.json`, so tutorial part 6 has no direct equivalent yet
-  ([E14](ROADMAP.md#wave-e-electrons-own-docs)).
-- **Debugging and testing.** There is no `--inspect` for the main process.
-  Open the devtools of the hidden `electron-main` window instead
+- **Updates.** update.electronjs.org serves Squirrel feeds, which Tauri's
+  updater does not read. `update-electron-app` keeps working but reads the
+  `latest.json` that tauri-action attaches to a GitHub release, and the
+  release must be signed with Tauri's updater key
+  ([E14](ROADMAP.md#wave-e-electrons-own-docs), MIGRATING's
+  [Updates](MIGRATING.md#updates)).
+- **Debugging and testing.** `--inspect` / `--inspect-brk` (or
+  `TAURI_ELECTRON_INSPECT`) open the devtools of the hidden `electron-main`
+  window, which is the main process' debugger
   ([E10](ROADMAP.md#wave-e-electrons-own-docs)). Playwright's `_electron.launch`
-  cannot drive a Tauri app; Tauri uses WebDriver (`tauri-driver`, on Linux and
-  Windows).
+  cannot drive a Tauri app; use WebDriver (`tauri-driver`, on Linux and
+  Windows; MIGRATING's [Testing](MIGRATING.md#testing)).
 - **Chromium-only features.** Offscreen rendering, WebHID, WebUSB, Web Serial,
   Web Bluetooth, Chrome extensions (`electron-devtools-installer`), native
   `.node` addons, `contentTracing` and the `--interactive` REPL are not
