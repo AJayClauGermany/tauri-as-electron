@@ -209,9 +209,15 @@ describe('E8: windowStatePersistence', () => {
     expect(win.isMaximized()).toBe(true)
     const restored = vi.fn()
     win.on('persisted-state-restored', restored)
+    // The native window can take seconds to be created on a busy machine: the event does not wait for it.
+    let created
+    state.onCommand = (command) => (command === 'create_window' ? new Promise((resolve) => (created = resolve)) : true)
     win.loadURL('index.html')
     await flush()
     await flush()
+    expect(restored).toHaveBeenCalledOnce()
+    state.onCommand = null
+    created(true)
     const options = state.commands.find((c) => c.command === 'create_window').args.options
     expect(options).toMatchObject({ x: 10, y: 50, width: 640, height: 480, center: false, maximized: true })
     state.windows.at(-1).emit('tauri://created')

@@ -114,9 +114,10 @@ export function setUpPersistence(win) {
       }
     }
   }
-  if (restored) {
-    win._nativeReady.promise.then(() => setTimeout(() => win.isDestroyed() || win.emit('persisted-state-restored'), 0), () => {})
-  }
+  // The state is in place now (the native window is created with it), so listeners added
+  // right after the constructor hear the event, without waiting for the native window,
+  // which can take seconds on a loaded machine.
+  if (restored) setTimeout(() => win.isDestroyed() || win.emit('persisted-state-restored'), 0)
 
   let timer = null
   const save = () => {
