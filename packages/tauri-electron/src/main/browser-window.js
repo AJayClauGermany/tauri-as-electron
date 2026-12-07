@@ -2195,6 +2195,8 @@ export class BrowserWindow extends EventEmitter {
 
   setMenu(menu) {
     this._menu = menu ?? null
+    // Hidden items' accelerators (./menu.js).
+    bus.emit('window-menu-set', this)
     this._call(async (n) => {
       // Tauri has no JS "remove menu" call; an empty menu is the closest match.
       const native = menu ? await menu._build() : await TauriMenu.new({ items: [] })

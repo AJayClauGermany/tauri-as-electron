@@ -12,7 +12,8 @@ let suspended = false
 export const globalShortcut = {
   register(accelerator, callback) {
     const key = toTauriAccelerator(accelerator)
-    if (registered.has(key)) return false
+    // A key Tauri cannot parse (toTauriAccelerator warned): as Electron does for a bad accelerator.
+    if (!key || registered.has(key)) return false
     registered.set(key, callback)
     register(key, (event) => {
       if (event.state === 'Pressed' && !suspended) registered.get(key)?.()
