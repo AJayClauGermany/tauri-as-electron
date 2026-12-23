@@ -409,8 +409,18 @@ export function applyProcessInfo(info, extra = {}) {
   if (info.cwd) target.cwd = () => info.cwd
   if (info.resourcesPath) target.resourcesPath = info.resourcesPath
   Object.assign(target, extra)
+  if (target === processShim) syncNamedExports()
   return target
 }
+
+// `import { env, execPath, hrtime } from 'node:process'`. The values native code fills in
+// (applyProcessInfo) are live bindings.
+export let { argv, execArgv, execPath, pid, version, versions, env, release, features, config, title } = processShim
+function syncNamedExports() {
+  ;({ argv, execArgv, execPath, pid, version, versions, env, release, features, config, title } = processShim)
+}
+const method = (name) => Object.assign((...args) => processShim[name](...args), processShim[name])
+export const [cwd, nextTick, emitWarning, exit, abort, hrtime, uptime, memoryUsage, on, once, off, emit] = ['cwd', 'nextTick', 'emitWarning', 'exit', 'abort', 'hrtime', 'uptime', 'memoryUsage', 'on', 'once', 'off', 'emit'].map(method)
 
 /** Install `globalThis.process` unless something (e.g. a bundler) already did. */
 export function installProcessShim() {

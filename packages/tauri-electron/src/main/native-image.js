@@ -177,6 +177,15 @@ export class NativeImage {
     if (this._encoded()) return this._bytes
     if (!this._url) return null
     const response = await fetch(this._url)
+    if (!response.ok && this._file) {
+      // An app file that is not part of the web side (`build/icon.png`): where fs finds it.
+      const bytes = readDiskImage(this._file)
+      if (bytes) {
+        this._bytes = bytes
+        this._mime = sniffMime(bytes, this._mime)
+        return bytes
+      }
+    }
     if (!response.ok) throw new Error(`Could not load image ${this._url}: HTTP ${response.status}`)
     this._bytes = new Uint8Array(await response.arrayBuffer())
     this._mime = sniffMime(this._bytes, this._mime)
@@ -358,7 +367,7 @@ export const nativeImage = {
       if (bytes === null) return new NativeImage()
       if (bytes) return new NativeImage({ bytes, scaleFactor })
     }
-    return new NativeImage({ url: pathToAppUrl(p), scaleFactor })
+    return Object.assign(new NativeImage({ url: pathToAppUrl(p), scaleFactor }), { _file: path })
   },
   createFromBuffer: (buffer, options = {}) => {
     const bytes = new Uint8Array(buffer)

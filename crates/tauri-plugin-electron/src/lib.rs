@@ -63,6 +63,8 @@ mod downloads;
 mod drag_out;
 mod dropped_files;
 mod features;
+#[cfg(feature = "file-urls")]
+mod file_urls;
 #[cfg(desktop)]
 mod message_box;
 mod native_modules;
@@ -373,6 +375,8 @@ fn handle_bridge<R: Runtime>(
                 .unwrap_or(Value::Null);
             // Only for the app's own pages and trusted origins (not a page
             // the window navigated to elsewhere).
+            #[cfg(feature = "file-urls")]
+            let config = with_file_urls(&app, &label, &request, config);
             match trusted_origins::page_config(&app, &label, config) {
                 Some(config) => respond_json(responder, 200, &config),
                 None => respond(responder, 403, "text/plain", Vec::new()),
@@ -718,6 +722,35 @@ fn is_app_page<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
             .dev_url
             .as_ref()
             .is_some_and(|dev| dev.origin() == url.origin())
+}
+
+/// Adds where `file://` URLs are served (`file_urls.rs`) to the configuration of a window
+/// showing the app's own page, when that page asks: not a frame of another origin in it.
+#[cfg(feature = "file-urls")]
+fn with_file_urls<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    request: &Request<Vec<u8>>,
+    mut config: Value,
+) -> Value {
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|origin| origin.to_str().ok());
+    // Url::origin() is opaque for custom schemes such as `tauri:`.
+    let page = views::find(app, label)
+        .and_then(|w| w.url().ok())
+        .map(|url| {
+            let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+            let host = url.host_str().unwrap_or_default();
+            format!("{}://{host}{port}", url.scheme())
+        });
+    if origin.is_some() && origin == page.as_deref() && is_app_page(app, label) {
+        if let (Some(map), Some(base)) = (config.as_object_mut(), file_urls::base()) {
+            map.insert("fileUrls".into(), json!(base));
+        }
+    }
+    config
 }
 
 /// Why a native Node built-in may not run for this caller, if it may not.

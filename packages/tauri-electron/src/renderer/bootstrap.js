@@ -32,6 +32,7 @@ import { installWebviewTag } from './webview-tag.js'
 import { installDesktopCapture, DESKTOP_CAPTURE_CHANNEL } from './display-media.js'
 import { ipcRenderer } from './ipc-renderer.js'
 import { installWebNotification } from './web-notification.js'
+import { installFileUrls } from './file-urls.js'
 import { rewriteStyleElement, rewriteLinkedSheet } from './titlebar-env.js'
 import { runBeforeUnload } from './before-unload.js'
 import { preloadRuns } from './preload-gate.js'
@@ -627,6 +628,8 @@ if (isRenderer) {
       /* not redefinable */
     }
   }
+  // tauri-plugin-electron's `file-urls` feature: file:// images, media, styles and fetch.
+  if (config?.fileUrls) installFileUrls(config.fileUrls, config.appEntries)
   trackLifecycle()
   trackNavigation()
   trackPageEvents()
@@ -638,6 +641,11 @@ if (isRenderer) {
   installDesktopCapture(navigator.mediaDevices, (request) => ipcRenderer.invoke(DESKTOP_CAPTURE_CHANNEL, request))
   // new Notification() (web API): shown by the main process, as renderer windows have no notification permission.
   installWebNotification(ipcRenderer)
+  // Chromium only. An empty map is what it gives for keys it has no label for: the layout is not known here.
+  if (!navigator.keyboard) {
+    const keyboard = { getLayoutMap: async () => new Map(), lock: async () => {}, unlock: () => {} }
+    Object.defineProperty(navigator, 'keyboard', { value: keyboard, configurable: true })
+  }
   // webPreferences.webviewTag: the <webview> element (./webview-tag.js).
   if (config?.webviewTag) installWebviewTag()
   // Like Electron, window.close() closes the BrowserWindow ('close' is still emitted);

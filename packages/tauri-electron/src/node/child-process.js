@@ -430,6 +430,8 @@ function start(api, file, args, options, extra = {}) {
       exit = { code: event.code ?? null, signal: signalName(event.signal) }
       child.exitCode = exit.code
       child.signalCode = exit.signal
+      // As Node does; execa waits for it.
+      child.stdin?.destroy()
       child.emit('exit', exit.code, exit.signal)
       maybeClose()
     } else if (event.type === 'ipc') {

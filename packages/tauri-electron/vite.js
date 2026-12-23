@@ -54,7 +54,7 @@
  */
 import fs from 'node:fs'
 import { isBuiltin } from 'node:module'
-import { searchForWorkspaceRoot } from 'vite'
+import * as vite from 'vite'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import shared from './bundler/shared.cjs'
@@ -63,30 +63,50 @@ import { buildForks } from './bundler/fork-vite.js'
 import trusted from './bundler/trusted.cjs'
 import { buildTrustedRenderer } from './bundler/trusted-vite.js'
 import { gatePreload } from './bundler/preload-gate.js'
+import { init as initLexer, parse as parseModule } from 'es-module-lexer'
+import { allowRuntimeInCsp as allowInCsp, injectRendererScript } from './src/internal/page-html.js'
+import appBuildShared from './bundler/app-build.cjs'
 
 // Shared with the webpack / rspack plugin (webpack.cjs).
 const { TRUSTED_FILE, TRUSTED_URL, wantsTrustedRenderer, trustedPreloads } = trusted
-const { allowRuntimeInCsp, LOG_ENDPOINT, NODE_BUILTINS, NODE_SHIMS, PACKAGE_SHIMS, rewritePathGlobals, mentionsPathGlobals, rewriteBuiltinRequires, mentionsRequire, appFilesConfig, stageAppFiles, sessionPreloads, writeSchemes, rendererNode, lazySourceScan, workerThreads, workerEntriesSource, rewriteWorkerUrls, mentionsWorkerThreads } = shared
+const { RENDERER_FILE, projectSettings, findAppBuild, copyPages, pageModules } = appBuildShared
+const { allowRuntimeInCsp, LOG_ENDPOINT, NODE_BUILTINS, NODE_SHIMS, PACKAGE_SHIMS, rewritePathGlobals, mentionsPathGlobals, rewriteBuiltinRequires, mentionsRequire, inlineCreateRequire, appFilesConfig, stageAppFiles, sessionPreloads, writeSchemes, rendererNode, lazySourceScan, workerThreads, workerEntriesSource, rewriteWorkerUrls, mentionsWorkerThreads } = shared
 export { NODE_BUILTINS, NODE_SHIMS, rewritePathGlobals, rewriteBuiltinRequires, allowRuntimeInCsp }
 
-// Runs first in electron-main.html during dev. Kept dependency-free so it
-// also reports errors thrown while the rest of the module graph loads.
-const CONSOLE_FORWARDER = `
+/**
+ * Prints a page's console in the terminal: the main process's (first module of
+ * electron-main.html in development), and with `everything: false` only the
+ * page's uncaught errors. Kept dependency-free so it also reports errors
+ * thrown while the rest of the module graph loads.
+ */
+function consoleForwarder(source, everything) {
+  return `{
 const send = (level, args) => {
   const text = args.map((a) => {
-    if (a instanceof Error) return a.stack || String(a)
+    // WebKit's stacks do not start with the message.
+    if (a instanceof Error) return a.stack && !a.stack.includes(a.message) ? String(a) + '\\n' + a.stack : a.stack || String(a)
     if (typeof a === 'string') return a
     try { return JSON.stringify(a) } catch { return String(a) }
   }).join(' ')
-  fetch(${JSON.stringify(LOG_ENDPOINT)}, { method: 'POST', body: JSON.stringify({ level, text }) }).catch(() => {})
+  fetch(${JSON.stringify(LOG_ENDPOINT)}, { method: 'POST', body: JSON.stringify({ level, text, source: ${JSON.stringify(source)} }) }).catch(() => {})
 }
-for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+${
+  everything
+    ? `for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
   const original = console[level].bind(console)
   console[level] = (...args) => { original(...args); send(level, args) }
+}`
+    : ''
 }
-addEventListener('error', (e) => send('error', [e.error || e.message]))
-addEventListener('unhandledrejection', (e) => send('error', ['Unhandled rejection:', e.reason]))
+addEventListener('error', (e) => { if (e.error || e.message) send('error', [${everything ? '' : `'Uncaught', `}e.error || e.message]) })
+addEventListener('unhandledrejection', (e) => {
+  // tauri-plugin-notification's own script, in windows without its permission (they have ours).
+  if (String(e.reason).startsWith('notification.is_permission_granted not allowed')) return
+  send('error', ['Unhandled rejection:', e.reason])
+})
+}
 `
+}
 
 /**
  * Virtual entry modules injected into pages. Virtual (rather than inline)
@@ -100,11 +120,16 @@ const VIRTUAL = {
   renderer: 'virtual:tauri-electron/renderer', // require(), bootstrap, preload(s)
   rendererNode: 'virtual:tauri-electron/renderer-node', // Node built-ins for nodeIntegration windows
   workers: 'virtual:tauri-electron/workers', // where worker_threads workers come from (bundler/worker-entry.js)
+  rendererConsole: 'virtual:tauri-electron/renderer-console', // `tauri-electron .` only: pages' errors (and console) → terminal
   trusted: 'virtual:tauri-electron/trusted-renderer', // the renderer modules for pages of trusted origins
 }
 const RESOLVED = '\0'
 
 const NODE_BUILTIN_PREFIX = '\0tauri-electron:node:'
+/** A package with a native addon, loaded so that its failing does not stop the app (see unavailableAddon). */
+const ADDON_PREFIX = '\0tauri-electron:addon:'
+const DISABLED_PREFIX = '\0tauri-electron:disabled:'
+const MISSING_PREFIX = '\0tauri-electron:missing:'
 
 const SOURCE_FILE = /\.(m?[jt]sx?|cjs|cts)$/
 
@@ -336,6 +361,126 @@ async function transformScript(code, file) {
   }
 }
 
+/**
+ * `__dirname` and `__filename` of built or published code. A CommonJS module gets
+ * them as variables, as from Node's module wrapper: minified code is not reliably
+ * told apart from strings and regular expressions. ES modules, which have none (but
+ * may declare them), have `import.meta.dirname` & co. replaced.
+ */
+async function moduleGlobals(code, dirname, filename) {
+  await initLexer
+  let esm = false
+  try {
+    esm = parseModule(code)[3]
+  } catch {
+    /* CommonJS the lexer does not follow */
+  }
+  if (esm) {
+    // What is left of import.meta.url is a file URL, as in Node (`new URL('../preload.js', import.meta.url)`):
+    // Vite would take it for the address of an asset.
+    return rewritePathGlobals(code, dirname, filename).replace(META_URL, (match, skipped) => (skipped ? match : JSON.stringify(encodeURI(`file://${filename}`))))
+  }
+  // Directives (`"use strict"`) stay first; no new line, so stack traces keep theirs.
+  const head = /^(?:#![^\n]*\n)?(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/|(["'])use [\w ]+\1\s*;?)*/.exec(code)[0]
+  return `${head};var __dirname = ${JSON.stringify(dirname)}, __filename = ${JSON.stringify(filename)};${code.slice(head.length)}`
+}
+
+const CALLED_WITH_NAME = /[\w$]\(\s*(['"`])((?:@[\w.-]+\/)?[a-z][\w.-]*(?:\/[\w./-]+)?)\1\s*\)/g
+
+/**
+ * `import(name)` of a built app or its dependencies, with the name in a variable (what
+ * packages write so that bundlers leave an import alone: `const load = (id) => import(id)`,
+ * `load('strtok3')`). A webview cannot look packages up: the module gets the ones it names,
+ * bundled, and Node's built-ins (importModule() in src/require.js).
+ */
+async function runtimeImports(code, file) {
+  if (!/\bimport\s*\(\s*[^'"\s)]/.test(code)) return code
+  await initLexer
+  let imports
+  try {
+    imports = parseModule(code)[0].filter((i) => i.d > -1 && i.n === undefined && !/^\s*['"`]/.test(code.slice(i.s, i.e)))
+  } catch {
+    return code
+  }
+  if (!imports.length) return code
+  const pkg = nearestPackage(file)
+  const deps = { ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies }
+  const names = new Set()
+  for (const [, , name] of code.matchAll(CALLED_WITH_NAME)) if (Object.hasOwn(deps, packageOf(name))) names.add(name)
+  const modules = `{ ${[...names].map((name) => `${JSON.stringify(name)}: () => import(${JSON.stringify(name)})`).join(', ')} }`
+  for (const { ss, se, s, e } of imports.reverse()) code = `${code.slice(0, ss)}globalThis.__TAURI_ELECTRON_IMPORT__(${code.slice(s, e)}, ${modules})${code.slice(se)}`
+  return code
+}
+
+const packageOf = (id) => id.split('/', id.startsWith('@') ? 2 : 1).join('/')
+
+function nearestPackage(file) {
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+      if (pkg.name || pkg.dependencies) return pkg
+    } catch {
+      /* further up */
+    }
+    if (path.dirname(dir) === dir) return {}
+  }
+}
+
+const META_URL = /((?<!:)\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|\bimport\.meta\.url\b/g
+
+const LOG_COLORS = { error: '\x1b[31m', warn: '\x1b[33m' }
+
+/** Request handler of LOG_ENDPOINT: prints what consoleForwarder() posts. */
+export function printConsole(req, res) {
+  let body = ''
+  req.on('data', (chunk) => (body += chunk))
+  req.on('end', () => {
+    try {
+      const { level, text, source } = JSON.parse(body)
+      const color = LOG_COLORS[level] ?? ''
+      console.log(`${color}[${source ?? 'electron-main'}]${color ? '\x1b[0m' : ''} ${text}`)
+    } catch {
+      /* ignore malformed log lines */
+    }
+    res.statusCode = 204
+    res.end()
+  })
+}
+
+const addonPackages = new Map()
+/** The folder of the npm package `file` is in when that package has a native addon, else null. */
+function addonPackage(file) {
+  const dir = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/.exec(file)?.[0]
+  if (!dir) return null
+  if (!addonPackages.has(dir)) {
+    let native = false
+    try {
+      const names = fs.readdirSync(dir)
+      native = names.some((name) => name === 'binding.gyp' || name === 'prebuilds' || name.endsWith('.node'))
+      if (!native) {
+        // napi-rs: the binary is in an optional dependency per platform.
+        const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+        native = Boolean(pkg.napi || pkg.gypfile)
+      }
+    } catch {
+      /* not a package folder */
+    }
+    addonPackages.set(dir, native)
+  }
+  return addonPackages.get(dir) ? dir : null
+}
+
+const packageName = (dir) => toPosix(dir).split('/node_modules/').at(-1)
+
+const LIBRARY = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
+let libraryExports = null
+/** The file of `tauri-electron` / `tauri-electron/x` in this copy of the package. */
+function libraryFile(id) {
+  libraryExports ??= JSON.parse(fs.readFileSync(path.join(LIBRARY, 'package.json'), 'utf8')).exports
+  const file = libraryExports['.' + id.slice('tauri-electron'.length)]
+  return file ? toPosix(path.join(LIBRARY, file)) : null
+}
+
 /** The module id a page's injected `<script src>` points at, in dev and in build. */
 function virtualSrc(id, isDev) {
   // Dev: Vite serves ids that are not paths under /@id/ (null byte escaped).
@@ -408,6 +553,10 @@ export default function tauriElectron(options = {}) {
   // The trusted-origins renderer script: built here (`withTrusted`), or this
   // instance is the separate build of that script (`nested`).
   const nested = options.__trustedRenderer ?? null
+  // The app's own build output (electronBuild()): { main, preloads, pageDirs }, or null.
+  const appBuild = options.appBuild ?? null
+  // `tauri-electron .` runs the app from the project folder: fs reads its files there, nothing is staged.
+  const live = () => isDev || Boolean(appBuild?.live)
   let withTrusted = false
   let resolvedConfig = null
   /** The app's preloads, of its pages and of trusted-origin pages, as the options name them. */
@@ -417,6 +566,37 @@ export default function tauriElectron(options = {}) {
   /** The hooks worker bundles need (Vite builds them with their own plugin list). */
   function workerPlugin() {
     return { name: 'tauri-electron:worker', enforce: 'pre', resolveId: plugin.resolveId, load: plugin.load, transform: plugin.transform }
+  }
+
+  /** Vite's resolver with Node's rules, for `import` and for `require()` (electronBuild()'s main process). */
+  let nodeResolvers = null
+
+  /**
+   * A built app's modules resolve as they do in Electron: the main process by Node's rules
+   * (`main`, the `node` condition), not the browser ones Vite applies to pages. What does not
+   * exist, or is a native addon, throws when it is reached, as `require()` does in Node:
+   * apps ship with optional dependencies and development-only branches.
+   */
+  async function resolveLikeNode(id, importer, resolveOptions) {
+    if (importer.startsWith(ADDON_PREFIX)) return id
+    const from = importer.split('?')[0]
+    // This package's own modules, and what they use, are written for the webview.
+    if (from.startsWith('\0') || isLibraryModule(from) || /^(?:virtual|data|https?):/.test(id) || id.startsWith('/')) return null
+    if (/\.node$/.test(id)) return MISSING_PREFIX + id
+    // Preloads and pages without Node load what a browser would.
+    if (!nested || withRendererNode) {
+      nodeResolvers ??= [false, true].map((isRequire) =>
+        vite.createIdResolver(resolvedConfig, { isRequire, mainFields: [], conditions: ['node', 'module-sync', 'production'], extensions: ['.js', '.json', '.cjs', '.mjs'], preferRelative: false }),
+      )
+      const found = await nodeResolvers[resolveOptions?.kind === 'require-call' ? 1 : 0](this.environment, id, importer).catch(() => null)
+      if (found && !found.startsWith('__vite')) {
+        if (/\.node$/.test(found)) return MISSING_PREFIX + id
+        const addon = /^[@\w]/.test(id) ? addonPackage(found) : null
+        return addon && addonPackage(from) !== addon ? ADDON_PREFIX + found : found
+      }
+    }
+    const resolved = await this.resolve(id, importer, { ...resolveOptions, skipSelf: true }).catch(() => null)
+    return resolved && !resolved.id.startsWith('__vite') ? resolved : MISSING_PREFIX + id
   }
 
   const plugin = {
@@ -430,7 +610,7 @@ export default function tauriElectron(options = {}) {
       alias.push({ find: /^electron-updater$/, replacement: 'tauri-electron/electron-updater' })
       // Tutorial part 6's updater, on autoUpdater and a GitHub release's latest.json.
       alias.push({ find: /^update-electron-app$/, replacement: 'tauri-electron/update-electron-app' })
-      for (const [name, replacement] of Object.entries(PACKAGE_SHIMS)) alias.push({ find: new RegExp(`^${name.replace(/\//g, '\\/')}$`), replacement })
+      for (const [name, replacement] of Object.entries(PACKAGE_SHIMS)) alias.push({ find: new RegExp(`^${name.replace(/\//g, '\\/')}(?:/index(?:\\.js)?)?$`), replacement })
       for (const [name, replacement] of Object.entries(NODE_SHIMS)) {
         if (options.aliasPath === false && name.startsWith('path')) continue
         alias.push({ find: new RegExp(`^(node:)?${name}$`), replacement })
@@ -460,12 +640,13 @@ export default function tauriElectron(options = {}) {
           // tauri-electron (and the dependencies it brings) may live outside the project, e.g.
           // linked from a checkout (`--local`, `npm link`): let the dev server serve them. Setting
           // `allow` replaces Vite's default, so keep the workspace root in it.
-          fs: { allow: userConfig.server?.fs?.allow ? [PACKAGE_ROOT] : [searchForWorkspaceRoot(root), PACKAGE_ROOT] },
+          fs: { allow: userConfig.server?.fs?.allow ? [PACKAGE_ROOT] : [vite.searchForWorkspaceRoot(root), PACKAGE_ROOT] },
         },
         build: {
           // safari14: the first WebKit with BigInt, which crypto's RSA, elliptic
           // curves and Diffie-Hellman are written with (macOS 11, WebKitGTK 2.30).
-          target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari14',
+          // A built app may use top-level await (safari15); run in place, it gets this computer's webview.
+          target: appBuild?.live ? 'esnext' : process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : appBuild ? 'safari15' : 'safari14',
           minify: !process.env.TAURI_ENV_DEBUG,
           // The trusted-origins script is one file: its map inline in development, none in a build.
           sourcemap: nested ? (nested.dev ? 'inline' : false) : Boolean(process.env.TAURI_ENV_DEBUG),
@@ -505,7 +686,7 @@ export default function tauriElectron(options = {}) {
       if (schemes?.length) resolved.logger?.info?.(`tauri-electron: custom schemes ${schemes.join(', ')} (src-tauri/electron-schemes.json)`)
       // Fork entry points, bundled for Node.
       forkPlan = forkShared.forkPlan(root, options.fork, scan)
-      forkDir = forkPlan.needed ? forkShared.forkOutDir(root, isDev) : null
+      forkDir = forkPlan.needed ? forkShared.forkOutDir(root, live()) : null
       if (forkPlan.needed && !forkDir) {
         resolved.logger?.warn?.('tauri-electron: the app forks Node.js children, but src-tauri/electron-resources/ (mapped in tauri.conf.json "bundle.resources") is missing, so their modules are not shipped')
       }
@@ -513,7 +694,11 @@ export default function tauriElectron(options = {}) {
 
     async buildStart() {
       if (isDev || nested) return
-      const staged = stageAppFiles(root, { resources: options.resources, exclude: [outDir] })
+      if (live()) {
+        if (forkDir) await buildForks({ root, plan: forkPlan, outDir: forkDir, dev: true })
+        return
+      }
+      const staged = stageAppFiles(root, { resources: options.resources, exclude: [outDir], include: appBuild ? [path.posix.dirname(appBuild.main), ...appBuild.pageDirs] : [] })
       if (staged !== null) this.info?.(`staged ${staged} app file(s) for fs in src-tauri/electron-resources/app`)
       if (forkDir) {
         await buildForks({ root, plan: forkPlan, outDir: forkDir, dev: false })
@@ -551,26 +736,19 @@ export default function tauriElectron(options = {}) {
         })
       }
       if (options.forwardMainConsole === false) return
-      const colors = { error: '\x1b[31m', warn: '\x1b[33m' }
-      server.middlewares.use(LOG_ENDPOINT, (req, res) => {
-        let body = ''
-        req.on('data', (chunk) => (body += chunk))
-        req.on('end', () => {
-          try {
-            const { level, text } = JSON.parse(body)
-            const color = colors[level] ?? ''
-            console.log(`${color}[electron-main]${color ? '\x1b[0m' : ''} ${text}`)
-          } catch {
-            /* ignore malformed log lines */
-          }
-          res.statusCode = 204
-          res.end()
-        })
-      })
+      server.middlewares.use(LOG_ENDPOINT, printConsole)
     },
 
     resolveId(id, importer, resolveOptions) {
       if (Object.values(VIRTUAL).includes(id)) return RESOLVED + id
+      // The app's own replacements for packages ("tauri-electron": { "replace": … } in package.json).
+      if (appBuild?.replace && Object.hasOwn(appBuild.replace, id)) {
+        const replacement = appBuild.replace[id]
+        if (!replacement) return DISABLED_PREFIX + id
+        return /^[./]/.test(replacement) ? path.resolve(root, replacement) : this.resolve(replacement, path.join(root, 'package.json'), { skipSelf: true })
+      }
+      // Running a project that need not have tauri-electron installed (`npx … .`): this copy.
+      if (appBuild && /^tauri-electron(?:\/|$)/.test(id)) return libraryFile(id)
       // electron-vite's `import icon from '../resources/icon.png?asset'` (a path to the file):
       // here the file's URL in the app, which nativeImage, Tray and BrowserWindow's icon accept.
       if (/\?asset(?:&|$)/.test(id)) return this.resolve(id.replace(/\?asset(?:&[^]*)?$/, '?url'), importer, { ...resolveOptions, skipSelf: true })
@@ -580,12 +758,25 @@ export default function tauriElectron(options = {}) {
       if (NODE_BUILTINS.includes(bare) || (options.aliasPath === false && /^path(\/(posix|win32))?$/.test(bare))) {
         return NODE_BUILTIN_PREFIX + bare
       }
+      if (appBuild && importer && !id.startsWith('\0')) return resolveLikeNode.call(this, id, importer, resolveOptions)
       return null
     },
 
     load(id) {
       // The worker bundle's list of worker scripts (bundler/worker-entry.js imports it).
       if (toPosix(id.split('?')[0]) === toPosix(WORKER_ENTRIES)) return isDev ? DEV_WORKER_ENTRIES : workerEntriesSource(workers?.entries ?? [])
+      if (id.startsWith(DISABLED_PREFIX)) return `module.exports = require('tauri-electron/require').disabledPackage(${JSON.stringify(id.slice(DISABLED_PREFIX.length))})\n`
+      if (id.startsWith(ADDON_PREFIX)) {
+        const file = id.slice(ADDON_PREFIX.length)
+        const name = JSON.stringify(packageName(addonPackage(file)))
+        return `let addon\ntry {\n  addon = require(${JSON.stringify(file)})\n} catch (error) {\n  addon = require('tauri-electron/require').unavailableAddon(${name}, error)\n}\nmodule.exports = addon\n`
+      }
+      if (id.startsWith(MISSING_PREFIX)) {
+        const message = id.endsWith('.node')
+          ? `Cannot load ${id.slice(MISSING_PREFIX.length)}: native Node.js addons do not load in a webview`
+          : `Cannot find module '${id.slice(MISSING_PREFIX.length)}'`
+        return `throw Object.assign(new Error(${JSON.stringify(message)}), { code: ${JSON.stringify(id.endsWith('.node') ? 'ERR_DLOPEN_FAILED' : 'MODULE_NOT_FOUND')} })\nmodule.exports = {}\n`
+      }
       if (id.startsWith(NODE_BUILTIN_PREFIX)) {
         const name = JSON.stringify(id.slice(NODE_BUILTIN_PREFIX.length))
         // Build: a CommonJS module, so `require('fs')`, `import fs from 'fs'`
@@ -599,7 +790,8 @@ export default function tauriElectron(options = {}) {
       const name = id.slice(RESOLVED.length)
       if (!Object.values(VIRTUAL).includes(name)) return null
       const lines = []
-      if (name === VIRTUAL.console) lines.push(CONSOLE_FORWARDER)
+      if (name === VIRTUAL.console) lines.push(consoleForwarder('electron-main', true))
+      if (name === VIRTUAL.rendererConsole) lines.push(consoleForwarder('renderer', Boolean(appBuild?.rendererConsole)))
       if (name === VIRTUAL.workers) {
         // Vite bundles bundler/worker-entry.js as a Web Worker and gives its URL.
         const entry = isDev ? `/@fs/${toPosix(WORKER_ENTRY).replace(/^\/+/, '')}` : toPosix(WORKER_ENTRY)
@@ -614,11 +806,13 @@ export default function tauriElectron(options = {}) {
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
         lines.push(`import 'tauri-electron/node'`)
         if (withRequire) lines.push(`import { installRequire } from 'tauri-electron/require'`, `installRequire({ moduleGlobals: true })`)
-        const config = appFilesConfig(root, { dev: isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions })
-        const fork = forkShared.forkManifest(forkPlan, { dev: isDev, outDir: forkDir })
+        const config = appFilesConfig(root, { dev: live(), sessionPreloads: libraryPreloads, electronVersions: options.electronVersions })
+        const fork = forkShared.forkManifest(forkPlan, { dev: live(), outDir: forkDir })
         if (fork) config.fork = fork
         // Where the main process fetches the trusted-origins renderer script.
         if (withTrusted) config.trustedRenderer = TRUSTED_URL
+        // Pages the app serves from its own scheme (`app://…`) get the renderer script from protocol.handle().
+        if (appBuild) Object.assign(config, { rendererScript: `/${RENDERER_FILE}`, preloads: appBuild.preloads, ...(appBuild.packaged ? { packaged: true } : {}), ...(live() ? { log: LOG_ENDPOINT } : {}) })
         // Electron Forge's Vite renderers: loadFile('<…>/renderer/<name>/index.html') finds their pages.
         if (options.forge?.renderers) config.forgeRenderers = forgeRenderers(options.forge)
         // process.versions.electron before the main script runs.
@@ -628,10 +822,11 @@ export default function tauriElectron(options = {}) {
       if (name === VIRTUAL.rendererNode) {
         if (workers) lines.push(`import ${JSON.stringify(VIRTUAL.workers)}`)
         lines.push(`import { hasNode, nodeInWorker } from 'tauri-electron/renderer-node'`)
-        lines.push(`if ((hasNode || nodeInWorker) && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev : isDev, sessionPreloads: libraryPreloads, electronVersions: options.electronVersions }))}`)
+        lines.push(`if ((hasNode || nodeInWorker) && !globalThis.__TAURI_ELECTRON_APP__) globalThis.__TAURI_ELECTRON_APP__ = ${JSON.stringify(appFilesConfig(root, { dev: nested ? nested.dev || live() : live(), sessionPreloads: libraryPreloads, electronVersions: options.electronVersions }))}`)
       }
       if (name === VIRTUAL.renderer || name === VIRTUAL.trusted) {
         // The trusted-origins script starts like a renderer page, with its own preloads.
+        if (appBuild?.live) lines.push(`import ${JSON.stringify(VIRTUAL.rendererConsole)}`)
         const pagePreloads = name === VIRTUAL.trusted ? trustedPreloads(options.trustedPreload, preloads) : preloads
         if (withRequire) lines.push(`import 'tauri-electron/require'`)
         lines.push(`import 'tauri-electron/renderer-bootstrap'`)
@@ -641,6 +836,13 @@ export default function tauriElectron(options = {}) {
         for (const preload of libraryPreloads) {
           const id = preload.file ? (isDev ? `/@fs/${toPosix(preload.id).replace(/^\/+/, '')}` : toPosix(preload.id)) : preload.id
           lines.push(`import ${JSON.stringify(id)}`)
+        }
+        if (appBuild && withRendererNode) {
+          const modules = Object.entries(pageModules(root, appBuild.pageDirs, (id) => id === 'electron' || id.startsWith('electron/') || Object.hasOwn(PACKAGE_SHIMS, id) || Object.hasOwn(NODE_SHIMS, id.replace(/^node:/, '')) || NODE_BUILTINS.includes(id.replace(/^node:/, ''))))
+          if (modules.length) {
+            lines.push(`import { registerAppModules } from 'tauri-electron/require'`)
+            lines.push(`registerAppModules({ ${modules.map(([id, file]) => `${JSON.stringify(id)}: () => require(${JSON.stringify(file)})`).join(', ')} })`)
+          }
         }
         for (const preload of pagePreloads) lines.push(`import ${JSON.stringify('/' + toPosix(preload).replace(/^\/+/, ''))}`)
       }
@@ -656,6 +858,9 @@ export default function tauriElectron(options = {}) {
         const rewritten = await commonjsForDev(result, async (spec) => Boolean(await this.resolve(spec, id, { skipSelf: true }).catch(() => null)))
         if (rewritten !== null) result = rewritten
       }
+      // A built app: its dependencies are bundled from node_modules too, and may use any of Node's module globals.
+      const dependency = Boolean(appBuild) && !nested && !isLibraryModule(file) && (file.includes('/node_modules/') || !file.startsWith(root))
+      if (appBuild && !isLibraryModule(file)) result = await runtimeImports(inlineCreateRequire(result), file)
       // Build: CommonJS require() of a shim gets the module, not its namespace
       // (dependencies included). Dev needs nothing: require() is tauri-electron's there.
       if (!isDev && mentionsRequire(result) && !file.includes('/tauri-electron/') && !file.includes('/packages/tauri-electron/')) {
@@ -667,7 +872,13 @@ export default function tauriElectron(options = {}) {
       }
       if (!file.includes('/node_modules/') && file.startsWith(root) && mentionsPathGlobals(result)) {
         const relative = '/' + toPosix(path.relative(root, file))
-        result = rewritePathGlobals(result, path.posix.dirname(relative), relative)
+        result = appBuild ? await moduleGlobals(result, path.posix.dirname(relative), relative) : rewritePathGlobals(result, path.posix.dirname(relative), relative)
+      }
+      if (dependency && mentionsPathGlobals(result)) {
+        // The file itself when run in place (pnpm keeps packages outside the project), else where it would be in the app.
+        const inside = path.relative(root, file)
+        const full = !inside.startsWith('..') ? '/' + toPosix(inside) : live() ? toPosix(file) : toPosix(file).slice(toPosix(file).lastIndexOf('/node_modules/'))
+        result = await moduleGlobals(result, path.posix.dirname(full), full)
       }
       // A preload runs only in the windows that name it (webPreferences.preload, session preloads).
       const preload = options.perWindowPreloads !== false && allPreloads().find((p) => path.resolve(root, p.replace(/^\/+/, '')) === path.resolve(file))
@@ -680,9 +891,18 @@ export default function tauriElectron(options = {}) {
     },
 
     async generateBundle() {
-      if (!withTrusted || isDev) return
+      if ((!withTrusted && !appBuild) || isDev || nested) return
       const code = await buildTrustedRenderer(trustedOptions())
-      this.emitFile({ type: 'asset', fileName: TRUSTED_FILE, source: code })
+      if (withTrusted) this.emitFile({ type: 'asset', fileName: TRUSTED_FILE, source: code })
+      // The app's built pages start with the same modules, as a classic script (see bundler/app-build.cjs).
+      if (appBuild) this.emitFile({ type: 'asset', fileName: RENDERER_FILE, source: code })
+    },
+
+    writeBundle(output) {
+      if (!appBuild || isDev || nested) return
+      const pages = copyPages(root, output.dir ?? outDir, appBuild.pageDirs, (html) => injectRendererScript(allowInCsp(html, { fileUrls: true }), `/${RENDERER_FILE}`))
+      console.log(`tauri-electron: main ${appBuild.main}; preload ${appBuild.preloads.join(', ') || 'none'}; pages ${summary(pages) || 'none'}`)
+      if (!pages.length) console.warn('tauri-electron: found no HTML pages of the app. Name their folder: `tauri-electron --pages <folder> .` or electronBuild({ pages: [...] }).')
     },
 
     transformIndexHtml: {
@@ -694,7 +914,7 @@ export default function tauriElectron(options = {}) {
         html = allowRuntimeInCsp(html)
         if (page === mainHtml) {
           tags.push(script(VIRTUAL.main))
-          if (isDev && options.forwardMainConsole !== false) tags.unshift(script(VIRTUAL.console))
+          if (live() && options.forwardMainConsole !== false) tags.unshift(script(VIRTUAL.console))
           return { html, tags }
         }
         tags.push(script(VIRTUAL.renderer))
@@ -715,4 +935,67 @@ export default function tauriElectron(options = {}) {
     },
   }
   return plugin
+}
+
+/**
+ * A Vite config that runs an app from its own build output, whatever tool
+ * produced it (see bundler/app-build.cjs):
+ *
+ *   import { electronBuild } from 'tauri-electron/vite'
+ *   export default electronBuild()
+ *
+ * Everything is found from `package.json#main`, as `electron .` does.
+ * `vite build` writes the web side of the Tauri app to `outDir`; run the app's
+ * own build first.
+ *
+ * @param {object} [options] Also takes `tauriElectron()`'s options.
+ * @param {string} [options.main] The built main script. Default: `package.json#main`.
+ * @param {string|string[]|false} [options.preload] The built preload(s). Default: those the main script names.
+ * @param {string|string[]} [options.pages] Folders of the built pages. Default: those the main script names.
+ * @param {Record<string, string|false>} [options.replace] npm packages to replace on Tauri: with a project
+ *   file or another package, or `false` for one whose every call does nothing.
+ *
+ * @param {boolean} [options.packaged] Run as a packaged app (`app.isPackaged`), so without the app's development server.
+ *
+ * `main`, `preload`, `pages`, `replace` and `packaged` can also be set in package.json, under "tauri-electron".
+ * @param {string} [options.root] Project folder. Default: the current one.
+ * @param {string} [options.outDir='dist-tauri'] Where the web side goes (tauri.conf.json `build.frontendDist`).
+ */
+export function electronBuild({ main, preload, pages, replace, root: rootOption, outDir = 'dist-tauri', live = false, packaged, rendererConsole = false, ...options } = {}) {
+  return () => {
+    const root = path.resolve(rootOption ?? process.cwd())
+    const settings = projectSettings(root)
+    const appBuild = {
+      ...findAppBuild(root, { main: main ?? settings.main, preload: preload ?? settings.preload, pages: pages ?? settings.pages }),
+      replace: { ...settings.replace, ...replace },
+      live,
+      packaged: packaged ?? settings.packaged ?? false,
+      rendererConsole,
+    }
+    const mainHtml = options.mainHtml ?? 'electron-main.html'
+    return {
+      root,
+      publicDir: false,
+      // Warnings are about code its own build, or a dependency's, produced: nothing to act on here.
+      logLevel: 'error',
+      plugins: [builtMainPage(root, mainHtml, appBuild.main), tauriElectron({ ...options, preload: appBuild.preloads, appBuild })],
+      build: { outDir, emptyOutDir: true, chunkSizeWarningLimit: 1e5, reportCompressedSize: false, rollupOptions: { input: { 'electron-main': path.join(root, mainHtml) }, shimMissingExports: true } },
+    }
+  }
+}
+
+const summary = (list) => (list.length > 5 ? `${list.slice(0, 5).join(', ')} and ${list.length - 5} more` : list.join(', '))
+
+/** The hidden page of the main process, without a file in the project: loads the built main script. */
+function builtMainPage(root, mainHtml, main) {
+  const id = toPosix(path.join(root, mainHtml))
+  return {
+    name: 'tauri-electron:built-main',
+    enforce: 'pre',
+    resolveId: (source) => (toPosix(source) === id ? id : null),
+    load: (source) =>
+      source === id
+        ? `<!doctype html>\n<html lang="en"><head><meta charset="UTF-8" /><title>electron-main</title><script type="module" src="/${encodeURI(main)}"></script></head><body></body></html>\n`
+        : null,
+  }
 }

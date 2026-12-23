@@ -124,6 +124,9 @@ function fromMeta(value) {
   return out
 }
 
+/** A method taken off its object (`const { join } = remote.require('path')`) keeps the object from being released. */
+const owners = new WeakMap()
+
 function proxyFor(meta) {
   const existing = entries.get(meta.id)
   const alive = existing?.ref?.deref?.() ?? existing?.strong
@@ -148,6 +151,7 @@ function proxyFor(meta) {
         if (!method) {
           method = (...args) => request({ op: 'call', id, prop, args: toArg(args) })
           bound.set(prop, method)
+          owners.set(method, proxy)
         }
         return method
       }

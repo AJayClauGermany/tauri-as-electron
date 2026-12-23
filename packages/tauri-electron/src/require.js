@@ -21,7 +21,7 @@ import keytar from './native/keytar.js'
 import BetterSqlite3 from './native/better-sqlite3.js'
 import sqlite3 from './native/sqlite3.js'
 import nodePty from './native/node-pty.js'
-import { NotImplementedError } from './internal/runtime.js'
+import { NotImplementedError, warnOnce } from './internal/runtime.js'
 
 /** npm packages with native code, on tauri-plugin-electron's keytar / sqlite / pty features. */
 const NATIVE_MODULES = { keytar, 'better-sqlite3': BetterSqlite3, sqlite3, 'node-pty': nodePty }
@@ -128,6 +128,52 @@ export function nodeBuiltin(name) {
 }
 
 /**
+ * What a dependency with a native addon evaluates to when loading it failed
+ * (the bundler plugin wraps such packages): in Electron the import would work,
+ * so it does here too, and using it throws, naming the package.
+ */
+export function unavailableAddon(name, error) {
+  warnOnce(`addon:${name}`, `"${name}" is a native Node.js addon, which cannot load in a webview. The app runs without it; calling it throws.`)
+  const fail = (api) => {
+    throw Object.assign(new NotImplementedError(api, { reason: 'unsupported', hint: `"${name}" is a native Node.js addon` }), { cause: error })
+  }
+  const member = (api) => {
+    const target = function unavailableAddonStub() {}
+    const proxy = new Proxy(target, {
+      get(t, prop) {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === '__esModule' || prop === 'prototype') return t[prop]
+        return prop === 'default' ? proxy : member(`${api}.${prop}`)
+      },
+      // Bundlers copy a CommonJS module's own properties and keep its prototype: names it does not list are found here.
+      getPrototypeOf: () => proxy,
+      apply: () => fail(`${api}()`),
+      construct: () => fail(`new ${api}()`),
+    })
+    return proxy
+  }
+  return member(name)
+}
+
+/**
+ * A package the app is told to do without (`"replace": { "x": false }`): whatever
+ * is called on it does nothing and returns undefined; each call warns once.
+ */
+export function disabledPackage(name) {
+  const member = (api) => {
+    const target = function disabledPackageStub() {}
+    const call = () => warnOnce(`disabled:${api}`, `${api}(): "${name}" is turned off for Tauri; the call does nothing.`)
+    const proxy = new Proxy(target, {
+      get: (t, prop) => (typeof prop === 'symbol' || prop === 'then' || prop === '__esModule' || prop === 'prototype' ? t[prop] : prop === 'default' ? proxy : member(`${api}.${prop}`)),
+      getPrototypeOf: () => proxy,
+      apply: call,
+      construct: () => (call(), {}),
+    })
+    return proxy
+  }
+  return member(name)
+}
+
+/**
  * Node built-ins implemented by tauri-electron that are too large to load in
  * every page: the main page registers them (./node/index.js), and require()
  * serves them from here.
@@ -138,8 +184,29 @@ export function registerNodeModule(name, exports) {
   registered.set(name, exports)
 }
 
+/**
+ * What the pages of a built app `require()` themselves (nodeIntegration windows),
+ * bundled into the renderer script: packages by name, project files by path.
+ * Each is a function, called when the page asks.
+ */
+const appModules = new Map()
+
+export function registerAppModules(modules) {
+  for (const [name, load] of Object.entries(modules)) appModules.set(name, load)
+}
+
+function appModule(name) {
+  if (appModules.size === 0) return null
+  if (!/^\.{0,2}\//.test(name)) return appModules.get(name)
+  // Relative to the page, as in Electron.
+  const file = decodeURI(new URL(name, globalThis.location?.href ?? 'file:///').pathname)
+  for (const suffix of ['', '.js', '.json', '.cjs', '/index.js']) if (appModules.has(file + suffix)) return appModules.get(file + suffix)
+  return null
+}
+
 export function requireShim(id) {
-  const name = String(id)
+  // `@electron/remote/main/index.js`, too.
+  const name = String(id).replace(/^(@electron\/remote(?:\/(?:main|renderer))?)\/index(?:\.js)?$/, '$1')
   if (ELECTRON_IDS.has(name)) return electron
   if (name === '@electron/remote' || name === '@electron/remote/renderer') return remoteRenderer
   if (name === '@electron/remote/main') return remoteMain
@@ -152,6 +219,8 @@ export function requireShim(id) {
   if (bare === 'events') return nodeEvents.default
   if (bare === 'url') return nodeUrl
   if (bare in NODE_BUILTINS) return nodeBuiltin(bare)
+  const load = appModule(name)
+  if (load) return load()
   throw new NotImplementedError(`require('${name}')`, {
     reason: 'unsupported',
     hint: `tauri-electron provides require() only for electron, @electron/remote, keytar, better-sqlite3, sqlite3, node-pty and the Node built-ins it shims (path, process, events, url, and in the main process ws and ${Object.keys(MAIN_ONLY).join(', ')}). Use import for other modules (Vite bundles them).`,
@@ -178,6 +247,19 @@ export function installRequire({ moduleGlobals = false } = {}) {
   }
   return g.require
 }
+
+/**
+ * `import(name)` with a name only known at run time: `modules` are those the bundler
+ * found named in the same file (runtimeImports() in vite.js).
+ */
+export async function importModule(id, modules = {}) {
+  const name = String(id)
+  if (Object.hasOwn(modules, name)) return modules[name]()
+  if (/^(?:\.{0,2}\/|[a-z][\w+.-]*:\/\/)/i.test(name)) return import(/* @vite-ignore */ /* webpackIgnore: true */ name)
+  const exports = requireShim(name)
+  return exports?.__esModule ? exports : { ...exports, default: exports?.default ?? exports }
+}
+globalThis.__TAURI_ELECTRON_IMPORT__ = importModule
 
 installRequire()
 

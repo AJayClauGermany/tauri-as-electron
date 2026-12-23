@@ -26,7 +26,7 @@ import { resolveImage } from './native-image.js'
 import { IpcMain } from './ipc-main.js'
 import { transferPorts, closePortsAt } from './message-ports.js'
 import { session as sessionModule } from './session.js'
-import { toNativeSchemeUrl } from './protocol.js'
+import { isHandledPage, toNativeSchemeUrl } from './protocol.js'
 import { createWebviewWindow } from './native-window.js'
 import { downloadURL } from './downloads.js'
 import { printToPDF, capturePage } from './capture.js'
@@ -1360,6 +1360,7 @@ export class BrowserWindow extends EventEmitter {
       nodeIntegration,
       sandbox,
       node,
+      appEntries: globalThis.__TAURI_ELECTRON_APP__?.entries ?? [],
       // Web Workers with Node (../renderer/node-workers.js); Rust grants the window for them.
       nodeInWorker: Boolean(prefs.nodeIntegrationInWorker),
       zoomFactor: this.webContents._zoomFactor,
@@ -1531,6 +1532,8 @@ export class BrowserWindow extends EventEmitter {
       ])
       const s = this._state
       const before = { ...s }
+      this._mapped ||= visible
+      const requested = this._unmapped() ? { width: s.width, height: s.height, contentWidth: s.contentWidth, contentHeight: s.contentHeight } : null
       Object.assign(s, {
         scaleFactor: scale,
         x: toPhysicalToLogical(position.x, scale),
@@ -1543,6 +1546,7 @@ export class BrowserWindow extends EventEmitter {
         minimized,
         fullscreen,
         visible,
+        ...requested,
       })
       if (!maximized && !minimized && !fullscreen) this._normalBounds = { x: s.x, y: s.y, width: s.width, height: s.height }
       if (reason === 'resize') this.emit('resize', createEvent())
@@ -1564,6 +1568,11 @@ export class BrowserWindow extends EventEmitter {
     }
   }
 
+  /** Never shown yet, on Linux: GTK gives such a window a placeholder size (200×200). */
+  _unmapped() {
+    return platform === 'linux' && !this._mapped
+  }
+
   /**
    * Whether a page at `url` runs the renderer bootstrap (and reports its
    * lifecycle): the app's own pages, and pages of trusted origins in a window
@@ -1571,7 +1580,7 @@ export class BrowserWindow extends EventEmitter {
    */
   _hasBootstrap(url) {
     if (url === 'about:blank') return false
-    return isAppUrl(url) || (Boolean(this._trustedRenderer) && trustedOriginOf(url) !== null)
+    return isAppUrl(url) || isHandledPage(url) || (Boolean(this._trustedRenderer) && trustedOriginOf(url) !== null)
   }
 
   _onDidFinishLoad(synthetic = false) {
@@ -1863,7 +1872,10 @@ export class BrowserWindow extends EventEmitter {
   }
 
   center() {
-    this._call((n) => n.center(), 'center')
+    const area = this._unmapped() ? screen.getDisplayMatching(this.getBounds())?.workArea : null
+    if (!area) return void this._call((n) => n.center(), 'center')
+    const { width, height } = this._state
+    this.setPosition(Math.round(area.x + (area.width - width) / 2), Math.round(area.y + (area.height - height) / 2))
   }
 
   setMinimumSize(width, height) {

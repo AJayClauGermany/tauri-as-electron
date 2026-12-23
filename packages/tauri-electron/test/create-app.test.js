@@ -168,4 +168,26 @@ describe('create-tauri-electron-app', () => {
     expect(config).toContain("loader: 'ts-loader'")
     expect(config).toContain("use: ['style-loader', 'css-loader']")
   })
+
+  it("packages the app's own build output when package.json#main is that", () => {
+    const dir = tmp()
+    fs.mkdirSync(path.join(dir, 'export/ui'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'made', main: 'export/main.js' }))
+    fs.writeFileSync(path.join(dir, 'export/main.js'), "win.loadFile(path.join(__dirname, 'ui/index.html'))")
+    fs.writeFileSync(path.join(dir, 'export/ui/index.html'), '<img src="file:///a.png">')
+    fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), '')
+    const out = execFileSync('node', [script, '--into', dir], { encoding: 'utf8' })
+    expect(json(dir, 'package.json').scripts).toMatchObject({ 'tauri:dev': 'tauri-electron .', 'build:web': 'tauri-electron build' })
+    expect(json(dir, 'package.json').devDependencies.vite).toBeUndefined()
+    expect(json(dir, 'src-tauri/tauri.conf.json').build).toEqual({ beforeBuildCommand: 'pnpm run build:web', frontendDist: '../dist-tauri' })
+    expect(read(dir, 'src-tauri/Cargo.toml')).toMatch(/^  "file-urls",/m)
+    expect(fs.existsSync(path.join(dir, 'vite.config.mjs'))).toBe(false)
+    expect(out).toContain('pnpm run tauri:dev')
+  })
+
+  it('does not take a workspace root for an app', () => {
+    const dir = tmp()
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'mono', workspaces: ['packages/*'] }))
+    expect(() => execFileSync('node', [script, '--into', dir], { stdio: 'pipe' })).toThrow(/workspace root/)
+  })
 })

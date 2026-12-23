@@ -26,12 +26,13 @@ async function loadVite(root) {
  * Resolves to the script's code.
  */
 export async function buildTrustedRenderer({ plugin, options, entry, resolved, dev }) {
-  const { build } = await loadVite(resolved.root)
+  // electronBuild() runs with tauri-electron's own Vite, whatever the app builds with.
+  const { build } = options.appBuild ? await import('vite') : await loadVite(resolved.root)
   const output = await build({
     configFile: false,
     root: resolved.root,
     mode: resolved.mode,
-    logLevel: 'warn',
+    logLevel: options.appBuild ? 'error' : 'warn',
     clearScreen: false,
     envDir: resolved.envDir,
     publicDir: false,
@@ -48,7 +49,7 @@ export async function buildTrustedRenderer({ plugin, options, entry, resolved, d
       minify: resolved.build?.minify,
       sourcemap: dev ? 'inline' : false,
       lib: { entry, name: '__tauriElectronTrusted', formats: ['iife'], fileName: () => 'trusted-renderer.js' },
-      rollupOptions: { input: entry },
+      rollupOptions: { input: entry, ...(options.appBuild ? { shimMissingExports: true } : {}) },
     },
   })
   const outputs = [output].flat()

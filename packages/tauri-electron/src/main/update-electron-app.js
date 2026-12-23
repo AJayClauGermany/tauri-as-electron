@@ -65,7 +65,7 @@ export function updateElectronApp(options = {}) {
   if (!(interval >= 5 * MINUTE)) throw new Error('updateElectronApp: updateInterval must be 5 minutes or more')
   const url = feedURL(options)
   const start = () => {
-    if (!app.isPackaged) {
+    if (!app.isPackaged || globalThis.__TAURI_ELECTRON_APP__?.packaged) {
       logger.log?.('update-electron-app: the app is not packaged; not checking for updates.')
       return
     }

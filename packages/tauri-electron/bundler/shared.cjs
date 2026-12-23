@@ -86,6 +86,8 @@ const NATIVE_MODULE_SHIMS = {
   sqlite3: 'tauri-electron/sqlite3',
   'node-pty': 'tauri-electron/node-pty',
   ws: 'tauri-electron/ws',
+  'node-desktop-idle-v2': 'tauri-electron/desktop-idle',
+  'desktop-idle': 'tauri-electron/desktop-idle',
 }
 
 /** Electron helper packages tauri-electron replaces (aliased like `electron`). */
@@ -107,7 +109,11 @@ const LOG_ENDPOINT = '/__tauri-electron/log'
 // file name (Node < 20.11 has no import.meta.dirname); rewritten as a whole so
 // it yields the source file, not the URL of the bundled chunk.
 const PATH_GLOBALS =
-  /((?<!:)\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(?<![.$\w])__(dirname|filename)(?![$\w])|\bimport\.meta\.(dirname|filename)\b|\bfileURLToPath\(\s*import\.meta\.url\s*\)/g
+  /((?<!:)\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(?<![.$\w])__(dirname|filename)(?![$\w])|\bimport\.meta\.(dirname|filename)\b|(?<![.$\w])(?:[\w$]+\.)*fileURLToPath\(\s*import\.meta\.url\s*\)/g
+// `const __dirname = …`: ES modules define their own (as do the ES module
+// builds of electron-vite and others), which must stay a declaration.
+const DECLARATOR = /(?:\b(?:const|let|var)\s+|,\s*)$/
+const OWN_GLOBAL = /^(?:export\s+)?(?:const|let|var)\s+__(dirname|filename)\s*=(?!=)/gm
 
 // `require('x')` of a shimmed built-in, outside comments and strings.
 const BUILTIN_REQUIRE =
@@ -121,8 +127,10 @@ const BUILTIN_REQUIRE =
  * same for the native-module shims (`new (require('better-sqlite3'))(file)`).
  */
 function rewriteBuiltinRequires(code) {
-  return code.replace(BUILTIN_REQUIRE, (match, skipped, _quote, id) => {
+  return code.replace(BUILTIN_REQUIRE, (match, skipped, _quote, id, offset) => {
     if (skipped || !(NODE_SHIMS[id.replace(/^node:/, '')] || NATIVE_MODULE_SHIMS[id])) return match
+    // At the start of a line, a `(` would call the line before it in code without semicolons.
+    if (/(?:^|\n)[ \t]*$/.test(code.slice(Math.max(0, offset - 200), offset))) return `Reflect.apply((m) => (m && m.default) || m, null, [${match}])`
     return `((m) => (m && m.default) || m)(${match})`
   })
 }
@@ -138,10 +146,40 @@ function mentionsRequire(code) {
  * or an expression for code that runs in a forked Node.js).
  */
 function rewritePathGlobals(code, dirname, filename, toCode = JSON.stringify) {
-  return code.replace(PATH_GLOBALS, (match, skipped, legacy, meta) => {
+  // Declared at the top of the module: its uses mean that variable.
+  const own = new Set([...code.matchAll(OWN_GLOBAL)].map((m) => m[1]))
+  return code.replace(PATH_GLOBALS, (match, skipped, legacy, meta, offset) => {
     if (skipped) return match
+    if (legacy) {
+      if (own.has(legacy)) return match
+      if (/^\s*=(?!=)/.test(code.slice(offset + match.length, offset + match.length + 20)) && DECLARATOR.test(code.slice(Math.max(0, offset - 40), offset))) return match
+    }
     return toCode((legacy ?? meta) === 'dirname' ? dirname : filename)
   })
+}
+
+const CREATE_REQUIRE = String.raw`(?:[\w$]+\.)*createRequire(?:\$\d+)?\s*\(\s*(?:[\w$]+\.)*(?:import\.meta\.(?:url|filename)|__filename|pathToFileURL\(\s*__filename\s*\)(?:\.href)?)\s*\)`
+const REQUIRE_DECLARATION = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*=\s*${CREATE_REQUIRE}\s*(?=;|\n|$)`, 'g')
+const REQUIRE_DIRECT = new RegExp(String.raw`(?<![.$\w])${CREATE_REQUIRE}(?=\s*\(\s*['"])`, 'g')
+
+/**
+ * `const require = createRequire(import.meta.url)`, how ES modules load
+ * CommonJS: make its `require('x')` calls the plain ones the bundler follows.
+ * Calls with a computed name reach the runtime require(), as elsewhere.
+ */
+function inlineCreateRequire(code) {
+  if (!code.includes('createRequire')) return code
+  const names = []
+  let result = code.replace(REQUIRE_DECLARATION, (match, name) => {
+    names.push(name)
+    return name === 'require' ? '/* createRequire */' : match
+  })
+  result = result.replace(REQUIRE_DIRECT, 'require')
+  for (const name of names) {
+    if (name === 'require') continue
+    result = result.replace(new RegExp(String.raw`(?<![.$\w])${name.replace(/\$/g, '\\$')}(?=\s*\(\s*(['"])[^'"\n]+\1\s*\))`, 'g'), 'require')
+  }
+  return result
 }
 
 /** Cheap pre-check before running the rewrite. */
@@ -360,9 +398,10 @@ function copyFiltered(from, to, filter) {
  *   every project file except dependencies, `src-tauri`, build output,
  *   dot-files, lockfiles and the sources the bundler compiles.
  * @param {string[]} [options.exclude] Extra top-level names to skip (the build's output folder).
+ * @param {string[]} [options.include] Folders to stage besides the default selection (a built app's output).
  * @returns {number|null} Files staged, or null when the app has not opted in.
  */
-function stageAppFiles(root, { resources, exclude = [] } = {}) {
+function stageAppFiles(root, { resources, exclude = [], include = [] } = {}) {
   const staging = path.join(root, STAGING_DIR)
   if (resources === false || !fs.existsSync(staging)) return null
   const appDir = path.join(staging, 'app')
@@ -379,6 +418,10 @@ function stageAppFiles(root, { resources, exclude = [] } = {}) {
   for (const name of fs.readdirSync(root)) {
     if (name.startsWith('.') || skip.has(name) || LOCKFILES.has(name)) continue
     count += copyFiltered(path.join(root, name), path.join(appDir, name), (file) => !COMPILED.test(file) && !LOCKFILES.has(path.basename(file)))
+  }
+  for (const dir of include) {
+    const source = path.resolve(root, dir)
+    if (source !== root && fs.existsSync(source)) count += copyFiltered(source, path.join(appDir, path.relative(root, source)), (file) => !/\.map$/i.test(file))
   }
   return count
 }
@@ -855,6 +898,7 @@ function allowRuntimeInPolicy(policy) {
 }
 
 module.exports = {
+  inlineCreateRequire,
   githubRepository,
   allowRuntimeInCsp,
   allowRuntimeInPolicy,

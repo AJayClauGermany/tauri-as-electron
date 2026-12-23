@@ -115,7 +115,6 @@ class App extends EventEmitter {
     this._appPath = ''
     this._badgeCount = 0
     this._aboutPanelOptions = {}
-    this.isPackaged = isPackagedBuild()
     this._loginItem = { openAtLogin: false }
     this._protocolClients = new Set()
     this._accessibility = false
@@ -209,6 +208,11 @@ class App extends EventEmitter {
       if (url.startsWith('file://')) this.emit('open-file', createEvent(), decodeURIComponent(new URL(url).pathname))
       else this.emit('open-url', createEvent(), url)
     }
+  }
+
+  /** True in a build, and with `tauri-electron --packaged` (config of the bundler plugin). */
+  get isPackaged() {
+    return isPackagedBuild() || Boolean(globalThis.__TAURI_ELECTRON_APP__?.packaged)
   }
 
   isReady() {

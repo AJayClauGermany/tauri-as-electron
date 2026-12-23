@@ -37,6 +37,7 @@ pub fn enabled() -> Vec<&'static str> {
         "updater",
         "devtools",
         "child-webviews",
+        "file-urls",
         "node-fs",
         "node-os",
         "node-child-process",

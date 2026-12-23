@@ -6,6 +6,17 @@ interface and implementing it on top of Tauri and its official plugins.
 The goal: moving an Electron project means aliasing `electron` and changing
 very little code.
 
+**Try it on an Electron app you have.** Build the app as usual, then run this in its
+folder, where you would type `electron .`:
+
+```bash
+npx github:AJayClauGermany/tauri-as-electron run .
+```
+
+No config files, no changes to the app. Six open-source apps (among them
+LosslessCut, FreeTube and MarkText) start this way on Linux:
+[docs/REAL-APPS.md](docs/REAL-APPS.md) has what works in each and what does not.
+
 ```js
 // src/main.js — unchanged Electron code, running on Tauri
 import { app, BrowserWindow, ipcMain } from 'electron'
@@ -33,6 +44,7 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 | [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md) | What is implemented, partial, or missing, and the behavioural differences. |
 | [`docs/TARGET-APPS.md`](docs/TARGET-APPS.md) | The Electron APIs VS Code and GitHub Desktop rely on, and where each one stands. |
 | [`docs/APP-SURVEY.md`](docs/APP-SURVEY.md) | How 30 open-source Electron apps use Electron, what blocks each of them, and the scripts behind it ([`scripts/survey`](scripts/survey)). |
+| [`docs/REAL-APPS.md`](docs/REAL-APPS.md) | Six open-source Electron apps run unchanged with `tauri-electron .`: results, what broke, and what to try when yours does not start. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ranked checklist of what to build next, from that survey. |
 
 No UI framework is assumed: the template and kitchen sink are plain HTML,
@@ -89,6 +101,10 @@ runs JavaScript only inside webviews, so:
 Nothing is published to npm or crates.io yet; both halves install from this
 repository. Requires Node 20+, Rust, and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+To run an app without adding anything to it, use `run .` as above (the first
+run compiles the Rust side, which takes a few minutes). To put it in the project's scripts,
+install `github:AJayClauGermany/tauri-as-electron` and write `tauri-electron .` for `electron .`.
 
 Add Tauri to an existing Electron project (your code is not touched; the
 bundler, Vite, webpack or rspack, is detected from `package.json`):

@@ -210,7 +210,9 @@ export class AppUpdater extends EventEmitter {
   }
 
   isUpdaterActive() {
-    if (!app.isPackaged && !this.forceDevUpdateConfig) {
+    // `tauri-electron --packaged` says so for the app's own checks: there is still nothing to replace.
+    const packaged = app.isPackaged && !globalThis.__TAURI_ELECTRON_APP__?.packaged
+    if (!packaged && !this.forceDevUpdateConfig) {
       this.logger?.info?.('Skip checkForUpdates because application is not packed and dev update config is not forced')
       return false
     }

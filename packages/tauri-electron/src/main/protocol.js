@@ -14,12 +14,13 @@
  * The deprecated `register{File,Buffer,String,Http}Protocol` callback forms
  * are adapters onto `handle()`; files are read with `net.fetch('file://…')`.
  */
-import { NotImplementedError } from '../internal/runtime.js'
+import { NotImplementedError, warnOnce } from '../internal/runtime.js'
 import { onBridgeRequest, startBridgeListener } from '../internal/native.js'
 import { base64ToBytes, bytesToBase64 } from '../internal/serialize.js'
 import { platform } from '../process.js'
 import { pathToFileURL } from '../url.js'
 import { protocolWithWebRequest } from './web-request.js'
+import { allowRuntimeInCsp, allowRuntimeInPolicy, injectRendererScript } from '../internal/page-html.js'
 
 const BUILTIN = new Set(['http', 'https', 'file', 'about', 'data', 'blob', 'ws', 'wss'])
 const handlers = new Map()
@@ -85,10 +86,58 @@ export async function onRequest(payload) {
   const method = payload.method ?? 'GET'
   const init = { method, headers: payload.headers ?? [] }
   if (method !== 'GET' && method !== 'HEAD' && payload.body) init.body = base64ToBytes(payload.body)
-  const request = new Request(fromNativeSchemeUrl(payload.url, payload.scheme), init)
+  const url = fromNativeSchemeUrl(payload.url, payload.scheme)
+  const own = await ownResource(url, payload)
+  if (own) return serializeResponse(own)
+  const request = new Request(url, init)
   // session.webRequest of the requesting page's session applies around the handler.
   const serve = async (req) => toResponse(await handler(req))
-  return serializeResponse(await protocolWithWebRequest(request, payload.from, serve, serveOther))
+  return serializeResponse(await withRendererScript(await protocolWithWebRequest(request, payload.from, serve, serveOther), init.headers))
+}
+
+const appConfig = () => globalThis.__TAURI_ELECTRON_APP__ ?? {}
+
+/**
+ * Pages of the app's own scheme (`app://bundle/index.html`, what Electron's security
+ * guide recommends over file://) are windows' pages like any other: the preload and IPC
+ * work in them. The renderer script is added to the HTML the handler returns, and served
+ * from the same origin, which is what a `script-src 'self'` policy allows.
+ */
+async function ownResource(url, payload) {
+  const { rendererScript, log } = appConfig()
+  if (!rendererScript) return null
+  const pathname = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(url)?.[1]
+  if (pathname === rendererScript) return fetch(new URL(rendererScript, globalThis.location.origin))
+  if (log && pathname === log) {
+    fetch(new URL(log, globalThis.location.origin), { method: 'POST', body: base64ToBytes(payload.body ?? '') }).catch(() => {})
+    return new Response(null, { status: 204 })
+  }
+  return null
+}
+
+async function withRendererScript(response, requestHeaders) {
+  const { rendererScript } = appConfig()
+  response = toResponse(response)
+  if (!rendererScript || !/^text\/html\b/i.test(response.headers.get('content-type') ?? '')) return response
+  // A page, not HTML some script fetches (`Accept: */*`).
+  const accept = new Headers(requestHeaders).get('accept')
+  if (accept && !/text\/html/i.test(accept)) return response
+  const html = await response.text()
+  const headers = new Headers(response.headers)
+  headers.delete('content-length')
+  const policy = headers.get('content-security-policy')
+  if (policy) headers.set('content-security-policy', allowRuntimeInPolicy(policy, { ownScript: true }))
+  return new Response(injectRendererScript(allowRuntimeInCsp(html, { ownScript: true }), rendererScript), { status: response.status, headers })
+}
+
+/** Whether `url` is on a scheme the app handles, whose pages get the renderer script (see withRendererScript). */
+export function isHandledPage(url) {
+  if (!appConfig().rendererScript) return false
+  const text = String(url)
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(text)?.[1].toLowerCase()
+  if (scheme && handlers.has(scheme)) return true
+  const host = /^https?:\/\/([a-z][a-z0-9+.-]*)\.localhost(?:\/|$)/i.exec(text)?.[1].toLowerCase()
+  return Boolean(host) && handlers.has(host)
 }
 
 /** A webRequest redirect to another URL: its scheme's handler, or net.fetch. */
@@ -112,6 +161,17 @@ function adaptCallbackProtocol(scheme, legacyHandler, transform) {
     const legacyRequest = { url: request.url, method: request.method, headers: Object.fromEntries(request.headers), referrer: request.referrer }
     legacyHandler(legacyRequest, (result) => resolve(transform(result)))
   }))
+  return true
+}
+
+/**
+ * There is no intercepting built-in schemes. For `file:` an app can go on without it: its
+ * pages are not files here but on the app's own origin, where the root-absolute URLs
+ * (`/_next/…`, `/static/…`) such interceptors exist for resolve by themselves.
+ */
+function intercept(api, scheme) {
+  if (String(scheme).toLowerCase() !== 'file') throw new NotImplementedError(`protocol.${api}`, { reason: 'unsupported', hint: 'Tauri cannot intercept built-in schemes.' })
+  warnOnce(`protocol.${api}`, `protocol.${api}('file'): the handler is not called; the app's pages and their files are served from the app's own origin.`)
   return true
 }
 
@@ -187,21 +247,11 @@ export const protocol = {
     return handlers.has(scheme)
   },
 
-  interceptFileProtocol() {
-    throw new NotImplementedError('protocol.interceptFileProtocol', { reason: 'unsupported', hint: 'Tauri cannot intercept built-in schemes.' })
-  },
-  interceptStringProtocol() {
-    throw new NotImplementedError('protocol.interceptStringProtocol', { reason: 'unsupported', hint: 'Tauri cannot intercept built-in schemes.' })
-  },
-  interceptBufferProtocol() {
-    throw new NotImplementedError('protocol.interceptBufferProtocol', { reason: 'unsupported', hint: 'Tauri cannot intercept built-in schemes.' })
-  },
-  interceptHttpProtocol() {
-    throw new NotImplementedError('protocol.interceptHttpProtocol', { reason: 'unsupported', hint: 'Tauri cannot intercept built-in schemes.' })
-  },
-  interceptStreamProtocol() {
-    throw new NotImplementedError('protocol.interceptStreamProtocol', { reason: 'unsupported', hint: 'Tauri cannot intercept built-in schemes.' })
-  },
+  interceptFileProtocol: (scheme) => intercept('interceptFileProtocol', scheme),
+  interceptStringProtocol: (scheme) => intercept('interceptStringProtocol', scheme),
+  interceptBufferProtocol: (scheme) => intercept('interceptBufferProtocol', scheme),
+  interceptHttpProtocol: (scheme) => intercept('interceptHttpProtocol', scheme),
+  interceptStreamProtocol: (scheme) => intercept('interceptStreamProtocol', scheme),
   uninterceptProtocol() {
     return false
   },
