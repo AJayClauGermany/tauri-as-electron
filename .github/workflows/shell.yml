@@ -8,6 +8,7 @@ on:
     paths: &sources
       - crates/**
       - Cargo.*
+      - package.json
       - packages/tauri-electron/**
       - scripts/**
       - .github/workflows/shell.yml
@@ -76,7 +77,7 @@ jobs:
       - name: Run an app with it
         run: |
           export TAURI_ELECTRON_SHELL="$PWD/target/shell/tauri-electron-shell${{ runner.os == 'Windows' && '.exe' || '' }}"
-          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node scripts/shell-smoke/run.mjs
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node scripts/shell-smoke/run.mjs ${{ runner.os == 'Linux' && '--packed' || '' }}
       - name: Pack
         run: |
           mkdir out
