@@ -569,6 +569,34 @@ fiddles that depend on the item.
 
 Spell checking (*Docs: spellchecker*) is already listed below.
 
+## Wave F: real apps, unchanged
+
+From running six finished apps with `tauri-electron .`
+([REAL-APPS.md](REAL-APPS.md)). None of them failed on a missing Electron API, so this
+wave is about starting apps, not about API coverage.
+
+- [x] **F1. `tauri-electron .`** in place of `electron .`, on the app's own build output.
+- [x] **F2. `file://` URLs in pages** (feature `file-urls`).
+- [x] **F3. Preload and IPC on the app's own schemes** (`app://`).
+- [x] **F4. `--into` for projects whose `main` is build output.**
+- [ ] **F5. The same six apps on macOS and Windows.** Nothing above has run there, and
+  `path` on Windows (below) is expected to be the first thing to break. Effort M each.
+- [x] **F6. Prebuilt shell.** The first run compiled several hundred crates and needed Rust;
+  `electron .` needs neither.
+  *Done: one program with all features (`crates/tauri-electron-shell`, 9 MB to download), told
+  at start-up which app it runs; released by CI under a hash of the Rust sources, compiled as
+  before when there is none. The six apps start in 2 to 7 seconds with it.*
+- [ ] **F7. Development servers.** `tauri-electron .` has no hot reload, and apps that
+  pick their dev server by `!app.isPackaged` need `--packaged`. Effort M.
+- [x] **F8. Requests from other origins' frames.** The synchronous bridge took an
+  `<iframe>` of another site for the page around it: its configuration, `sendSync`, and in
+  nodeIntegration windows `fs` and `child_process`.
+  *Done: the request's `Origin` has to be the page's own, for every bridge route.*
+- [ ] **F9. The six apps in CI**, at pinned commits: start each, compare a screenshot
+  or a line of output. Effort M.
+- [ ] **F10. More native addons**, by how many of the surveyed apps ship them
+  (`native-keymap` is the one seen here). Effort S each.
+
 ## What is left
 
 Nothing below is small. Each needs a decision first (which platforms, or
@@ -618,5 +646,5 @@ or there is no Tauri equivalent:
 
 Everything [TARGET-APPS.md](TARGET-APPS.md) lists as ✅, Node layers 1–4
 ([NODE-COMPAT-PLAN.md](NODE-COMPAT-PLAN.md)), waves A, B, C and D above
-(C7 in part), and wave E except E17 (macOS) and E22 (Windows taskbar). Of the 118 Electron APIs that at least 10 of the 30 apps use,
+(C7 in part), wave F in part, and wave E except E17 (macOS) and E22 (Windows taskbar). Of the 118 Electron APIs that at least 10 of the 30 apps use,
 106 worked before wave C.

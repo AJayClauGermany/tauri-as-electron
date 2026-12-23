@@ -269,7 +269,7 @@ pub fn setup<R: Runtime>(
             None => origins.push(origin),
         }
     }
-    let dev_origin = if cfg!(debug_assertions) {
+    let dev_origin = if tauri::is_dev() {
         app.config()
             .build
             .dev_url

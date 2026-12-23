@@ -3,6 +3,7 @@
  * is common in main-process code. The EventEmitter tauri-electron's own
  * objects (app, BrowserWindow, ipcMain, …) are built on.
  */
+import './internal/symbols.js'
 import { EventEmitter } from './internal/emitter.js'
 import { AsyncResource } from './node/async-hooks.js'
 

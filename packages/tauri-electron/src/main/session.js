@@ -67,6 +67,8 @@ function warnUnbundledPreload(api, file) {
   const normalized = String(file ?? '').replace(/\\/g, '/')
   // `…/electron-log/src/renderer/electron-log-preload.js`, `…/@sentry/electron/preload/index.js`, a listed file
   if (bundled.some((name) => normalized.includes(String(name).replace(/\\/g, '/').replace(/^\.\//, '')))) return
+  // `tauri-electron .` bundles the preloads the built main script names.
+  if ((globalThis.__TAURI_ELECTRON_APP__?.preloads ?? []).some((name) => normalized === name || normalized.endsWith(`/${name}`))) return
   warnOnce(`${api}:${file}`, `${api}('${file}'): preloads cannot be loaded at runtime. Add it to the bundler plugin's \`sessionPreloads\` (or \`preload\`) option to run it in renderer pages.`)
 }
 

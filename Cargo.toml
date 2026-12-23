@@ -6,6 +6,15 @@
 resolver = "2"
 members = [
   "crates/tauri-plugin-electron",
+  "crates/tauri-electron-shell",
   "templates/tauri-electron-app/src-tauri",
   "apps/kitchen-sink/src-tauri",
 ]
+
+# The prebuilt program of `tauri-electron .` (crates/tauri-electron-shell), which is
+# downloaded: small over fast to compile.
+[profile.shell]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+strip = true

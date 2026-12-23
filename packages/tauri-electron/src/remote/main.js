@@ -152,6 +152,26 @@ function target(ctx, id) {
   return ctx.objects.get(id)
 }
 
+/**
+ * The events `remote.require()` and its siblings emit on the webContents and on `app`,
+ * with which an app answers a request itself (`event.returnValue`) or refuses it.
+ */
+function allowed(sender, eventName, name, describe) {
+  const event = {
+    sender,
+    returnValue: undefined,
+    defaultPrevented: false,
+    preventDefault() {
+      event.defaultPrevented = true
+    },
+  }
+  const args = name === undefined ? [] : [name]
+  electron.app.emit?.(eventName, event, sender, ...args)
+  sender.emit?.(eventName, event, ...args)
+  if (event.returnValue === undefined && event.defaultPrevented) throw new Error(`Blocked ${describe}`)
+  return event.returnValue
+}
+
 function remoteRequire(name) {
   if (ELECTRON_IDS.has(name)) return electron
   // The main page's require() (tauri-electron/require, which serves the Node layer).
@@ -165,18 +185,18 @@ function answer(sender, request) {
   switch (request.op) {
     case 'module': {
       if (!(request.name in electron)) throw new Error(`@electron/remote: electron has no module '${request.name}'`)
-      return toMeta(ctx, electron[request.name])
+      return toMeta(ctx, allowed(sender, 'remote-get-builtin', request.name, `remote.getBuiltin('${request.name}')`) ?? electron[request.name])
     }
     case 'require':
-      return toMeta(ctx, remoteRequire(String(request.name)))
+      return toMeta(ctx, allowed(sender, 'remote-require', String(request.name), `remote.require('${request.name}')`) ?? remoteRequire(String(request.name)))
     case 'global':
-      return toMeta(ctx, globalThis[request.name])
+      return toMeta(ctx, allowed(sender, 'remote-get-global', request.name, `remote.getGlobal('${request.name}')`) ?? globalThis[request.name])
     case 'process':
       return toMeta(ctx, globalThis.process)
     case 'current-window':
-      return toMeta(ctx, BrowserWindow.fromWebContents(sender) ?? null)
+      return toMeta(ctx, allowed(sender, 'remote-get-current-window', undefined, 'remote.getCurrentWindow()') ?? BrowserWindow.fromWebContents(sender) ?? null)
     case 'current-web-contents':
-      return toMeta(ctx, sender)
+      return toMeta(ctx, allowed(sender, 'remote-get-current-web-contents', undefined, 'remote.getCurrentWebContents()') ?? sender)
     case 'get':
       return toMeta(ctx, target(ctx, request.id)[request.prop])
     case 'has':

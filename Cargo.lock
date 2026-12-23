@@ -5311,6 +5311,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-electron-shell"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-electron",
+]
+
+[[package]]
 name = "tauri-macros"
 version = "2.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

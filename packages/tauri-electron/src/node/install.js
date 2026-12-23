@@ -111,7 +111,25 @@ let installed = false
  * main process; Electron renderers keep the browser's and only gain
  * setImmediate.
  */
+/**
+ * WebKit's TextDecoder refuses views of a resizable ArrayBuffer, which Node's takes and
+ * execa's output (get-stream) is.
+ */
+export function acceptResizableBuffers(prototype = globalThis.TextDecoder?.prototype) {
+  const decode = prototype?.decode
+  if (!decode) return
+  prototype.decode = function (input, options) {
+    const buffer = input?.buffer ?? input
+    if (buffer?.resizable) {
+      const start = input.byteOffset ?? 0
+      input = buffer.slice(start, start + input.byteLength)
+    }
+    return decode.call(this, input, options)
+  }
+}
+
 export function installNodeLayer({ timers: nodeTimers = true } = {}) {
+  acceptResizableBuffers()
   if (installed) return
   installed = true
   for (const [name, exports] of Object.entries(nodeModules)) registerNodeModule(name, exports)

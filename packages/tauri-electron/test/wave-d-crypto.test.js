@@ -184,7 +184,11 @@ describe('crypto: the module', () => {
   })
 
   it('has Node\'s constants', () => {
-    expect({ ...crypto.constants }).toEqual({ ...nodeCrypto.constants })
+    // OpenSSL's version is that of the Node running the tests: the same release (3.5), any patch.
+    const { OPENSSL_VERSION_NUMBER: ours, ...constants } = crypto.constants
+    const { OPENSSL_VERSION_NUMBER: nodes, ...nodeConstants } = nodeCrypto.constants
+    expect(constants).toEqual(nodeConstants)
+    expect(ours >>> 28).toBe(nodes >>> 28)
     expect(crypto.constants.RSA_PKCS1_PSS_PADDING).toBe(6)
     expect(crypto.constants.POINT_CONVERSION_COMPRESSED).toBe(2)
   })

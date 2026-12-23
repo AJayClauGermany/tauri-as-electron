@@ -84,6 +84,11 @@ macos-proxy = ["tauri/macos-proxy"]
 # lay views over the window's webview and to keep frameless windows resizable.
 child-webviews = ["tauri/unstable"]
 
+# file:// URLs in the app's pages (<img src="file:///…">, <video>, CSS, fetch), as in
+# Electron, where pages come from file:// themselves. Opt-in, as it lets the app's pages
+# read any file the user can. `tauri-electron` enables it for apps that use such URLs.
+file-urls = []
+
 # --- Node built-ins backed by Rust ---------------------------------------------------
 # Not in `default`: apps list them explicitly in src-tauri/Cargo.toml (the
 # scaffolder and the template do), so the native access an app has is visible

@@ -6,6 +6,7 @@
 // gets no preload and no IPC there. Electron runs preloads in every page.
 // Same shape as checks.js and, like it, runs unchanged on Electron and on Tauri.
 import { BrowserWindow, ipcMain } from 'electron'
+import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -124,7 +125,74 @@ async function withPage(url, webPreferences, fn) {
 /** A script for executeJavaScript that reports what threw instead of rejecting. */
 const attempt = (code) => `(async () => { try { return await ${code} } catch (error) { return 'threw: ' + error.message } })()`
 
+/**
+ * A page for an `<iframe>` in an app page, on another origin: it asks the synchronous
+ * bridge for everything the window around it may have. The `<img>` is a request without
+ * an Origin header, whose answer the frame cannot read, but which would act all the same.
+ */
+const framePage = (bridge, dirs) => `<!doctype html><script>
+  const ask = (path, body) => {
+    try {
+      const xhr = new XMLHttpRequest()
+      xhr.open(body === undefined ? 'GET' : 'POST', ${JSON.stringify(bridge)} + path, false)
+      xhr.send(body)
+      return xhr.status
+    } catch {
+      return 'threw'
+    }
+  }
+  const answers = {
+    config: ask('window-config'),
+    ipc: ask('sync-ipc', JSON.stringify({ channel: 'kitchen:sync', args: [] })),
+    cursor: ask('cursor'),
+    fs: ask('node%2Ffs%2Fmkdir?a=' + encodeURIComponent(JSON.stringify({ path: ${JSON.stringify(dirs[0])} }))),
+  }
+  const image = new Image()
+  image.onload = image.onerror = () => setTimeout(() => parent.postMessage({ frameAnswers: answers }, '*'), 200)
+  image.src = ${JSON.stringify(bridge)} + 'node%2Ffs%2Fmkdir?a=' + encodeURIComponent(JSON.stringify({ path: ${JSON.stringify(dirs[1])} }))
+</script>`
+
+/** Loads framePage from `host` in a frame of a nodeIntegration window's app page. */
+async function askFromFrame(host) {
+  const bridge = process.platform === 'win32' ? 'http://tauri-electron.localhost/' : 'tauri-electron://localhost/'
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kitchen-frame-'))
+  const dirs = ['xhr', 'img', 'own'].map((name) => path.join(base, name))
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(framePage(bridge, dirs))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const win = new BrowserWindow({ show: false, width: 420, height: 320, webPreferences: { nodeIntegration: true, contextIsolation: false } })
+  try {
+    await win.loadFile(path.join(dirname, '../child.html'))
+    const answers = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+      setTimeout(() => reject(new Error('the frame did not answer')), 8000)
+      addEventListener('message', (event) => event.data?.frameAnswers && resolve(event.data.frameAnswers))
+      const frame = document.createElement('iframe')
+      frame.src = 'http://${host}:${server.address().port}/'
+      document.body.append(frame)
+    })`)
+    // The page around the frame may do what the frame may not.
+    await win.webContents.executeJavaScript(`require('fs').mkdirSync(${JSON.stringify(dirs[2])}), true`)
+    return { answers, made: fs.readdirSync(base) }
+  } finally {
+    win.destroy()
+    server.closeAllConnections?.()
+    server.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+}
+
 export const waveCLocalOriginsChecks = [
+  // `localhost` is an origin like any other; 127.0.0.1 is on the trusted list, for the page of a window, not for frames.
+  ...['localhost', '127.0.0.1'].map((host) => ({ id: `a frame of another origin (${host}) gets nothing of its nodeIntegration window`, run: async () => {
+    const { answers, made } = await askFromFrame(host)
+    const refused = isElectron ? 'threw' : 403
+    assert(Object.values(answers).every((answer) => answer === refused), `the bridge answered the frame: ${JSON.stringify(answers)}`)
+    assert(made.join() === 'own', `folders made: ${made.join()}`)
+    return JSON.stringify(answers)
+  } })),
   { id: 'local server page: preload, invoke, sendSync, webContents.send', run: () => withLocalServer(({ port, nextReport }) =>
     withPage(`http://127.0.0.1:${port}/stage/index.html?kernel=1`, {}, async (win) => {
       const report = await nextReport()

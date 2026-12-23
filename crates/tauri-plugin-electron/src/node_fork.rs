@@ -505,6 +505,8 @@ pub fn node_runtime(explicit: &str, crate_name: &str) -> Result<PathBuf, NodeErr
     if let Some(path) = std::env::var_os("TAURI_ELECTRON_NODE").filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
     }
+    // In development; an app that is shipped brings its own.
+    let node_on_path = || cfg!(debug_assertions) || tauri::is_dev();
     let names = [exe_name(&format!("{crate_name}-node")), exe_name("node")];
     let dir = tauri::utils::platform::current_exe()
         .ok()
@@ -517,7 +519,7 @@ pub fn node_runtime(explicit: &str, crate_name: &str) -> Result<PathBuf, NodeErr
             }
         }
     }
-    if cfg!(debug_assertions) {
+    if node_on_path() {
         if let Some(found) = search_path(&exe_name("node")) {
             return Ok(found);
         }
@@ -533,7 +535,7 @@ pub fn node_runtime(explicit: &str, crate_name: &str) -> Result<PathBuf, NodeErr
         dest: None,
         message: format!(
             "no Node.js runtime to fork with{looked}: bundle one as a sidecar (bundle.externalBin \"binaries/{crate_name}-node\"; `npx tauri-electron-node-sidecar` sets it up) or pass execPath{}",
-            if cfg!(debug_assertions) { ", or put node on PATH" } else { "" }
+            if node_on_path() { ", or put node on PATH" } else { "" }
         ),
     })
 }

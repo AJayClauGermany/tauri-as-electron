@@ -26,6 +26,25 @@ and electron-vite (`npm create @quick-start/electron`). See
 [ELECTRON-DOCS.md](ELECTRON-DOCS.md) for how each of Electron's tutorials and
 official examples runs here.
 
+## 0. Try it without changing anything
+
+Build the Electron app with its own build command, then, in its folder:
+
+```bash
+npx github:AJayClauGermany/tauri-as-electron run .
+```
+
+This is `electron .` on Tauri. It runs the files `package.json#main` leads to (your
+build output, if that is what `main` is), and keeps what it generates in
+`node_modules/.tauri-electron`. The program that runs it is
+downloaded once per version, so Rust is not needed; if there is none for your platform or
+commit, or the project has a `src-tauri/` of its own, it is compiled (`--compile` asks for
+that). Arguments after
+the path go to the app; options go before it (`run --help`), most usefully
+`--packaged` for apps that otherwise expect their development server. There is no hot
+reload: rebuild and run again. [REAL-APPS.md](REAL-APPS.md) lists apps that run this way
+and what to do when yours does not.
+
 ## 1. Add Tauri to the project
 
 One command, run in the project folder (nothing is installed globally):
@@ -44,6 +63,11 @@ src-tauri/              Tauri config, icons and a 10-line Rust crate
 package.json            + "tauri-electron" (GitHub), @tauri-apps/cli, vite; + tauri:dev / tauri:build scripts
 .gitignore              + dist/, src-tauri/target/
 ```
+
+If `package.json#main` is build output (`dist/main.js`, `out/main/index.js`) and the project
+is not a Forge, electron-vite, webpack or rspack one, there is no `vite.config.mjs`:
+`tauri:dev` is `tauri-electron .`, and `tauri:build` packages what your own build
+writes, so run that first. `--built` asks for this in any project.
 
 Then:
 

@@ -67,7 +67,7 @@ FakeWindow.all = new Map()
 
 vi.mock('../src/main/browser-window.js', () => ({ BrowserWindow: FakeWindow }))
 vi.mock('../src/index.js', () => ({
-  app: { getName: () => 'fake-app', getPath: (name) => `/paths/${name}` },
+  app: Object.assign(new EventEmitter(), { getName: () => 'fake-app', getPath: (name) => `/paths/${name}` }),
   dialog: { showOpenDialog: async (_win, options) => ({ canceled: false, filePaths: [options.title] }) },
   BrowserWindow: FakeWindow,
   Menu: class Menu {
@@ -80,6 +80,7 @@ vi.mock('../src/index.js', () => ({
 }))
 
 const imports = await import('../src/internal/serialize.js')
+const electronMock = await import('../src/index.js')
 const remoteMain = await import('../src/remote/main.js')
 const remote = await import('../src/remote/renderer.js')
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
@@ -113,6 +114,23 @@ describe('@electron/remote', () => {
     // Same main object, same proxy.
     expect(remote.getCurrentWindow()).toBe(current)
     expect(remote.BrowserWindow.fromId(win.id)).toBe(current)
+  })
+
+  it('lets the app answer or refuse requests (remote-require & co.)', () => {
+    remoteMain.initialize()
+    remoteMain.enable(win.webContents)
+    const answer = (event, contents, name) => {
+      expect(contents).toBe(win.webContents)
+      if (name === './index.js') event.returnValue = { join: (...parts) => parts.join('+') }
+      if (name === 'secret') event.preventDefault()
+    }
+    const { app } = electronMock
+    app.on('remote-require', answer)
+    // A method taken off its object keeps it: LosslessCut destructures what remote.require() gives.
+    const { join } = remote.require('./index.js')
+    expect(join('a', 'b')).toBe('a+b')
+    expect(() => remote.require('secret')).toThrow(/Blocked remote.require\('secret'\)/)
+    app.removeListener('remote-require', answer)
   })
 
   it('constructs classes and passes remote objects and callbacks back', async () => {

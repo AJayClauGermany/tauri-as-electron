@@ -6,11 +6,17 @@
  *   npx github:AJayClauGermany/tauri-as-electron my-app
  *   npx github:AJayClauGermany/tauri-as-electron --into path/to/electron-project
  *
+ * or run an Electron app on Tauri as it is (packages/tauri-electron/bundler/cli.mjs):
+ *
+ *   npx github:AJayClauGermany/tauri-as-electron run path/to/electron-project
+ *
  * Dependency-free on purpose: it runs straight from the GitHub repository.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import appBuild from '../packages/tauri-electron/bundler/app-build.cjs'
+import { detectFeatures, main } from '../packages/tauri-electron/bundler/cli.mjs'
 
 const REPO = 'AJayClauGermany/tauri-as-electron'
 const REPO_URL = `https://github.com/${REPO}`
@@ -20,6 +26,8 @@ const SKIP = new Set(['node_modules', 'dist', 'target', 'gen', 'Cargo.lock'])
 
 const HELP = `
 Usage:
+  npx github:${REPO} run <directory>               run an Electron app on Tauri as it is, like "electron <directory>"
+                                                   (options: run --help)
   npx github:${REPO} <directory> [options]         new app from the template
   npx github:${REPO} --into <directory> [options]  add Tauri to an existing Electron project
   npx github:${REPO} --node-sidecar [--from <node>] [--target <triple>]
@@ -32,6 +40,9 @@ Options:
   --ref <branch|tag|sha>  pin tauri-electron and tauri-plugin-electron to a git ref (default: main)
   --local <path>          use a local checkout of tauri-as-electron instead of GitHub
   --bundler <name>        with --into: vite, webpack or rspack  (default: detected from package.json)
+  --built                 with --into: package what the app's own build writes (package.json "main"),
+                          without a bundler config (default when "main" is build output
+                          and the project is not a Forge, electron-vite or webpack one)
   --force                 overwrite files that already exist
   -h, --help              this text
 
@@ -64,6 +75,7 @@ function parseArgs(argv) {
       case '--ref': options.ref = value(); break
       case '--local': options.local = path.resolve(value()); break
       case '--bundler': options.bundler = value(); break
+      case '--built': options.built = true; break
       case '--force': options.force = true; break
       default:
         if (arg.startsWith('-')) fail(`unknown option ${arg}`)
@@ -152,11 +164,11 @@ function replaceInFile(file, replacements) {
 /** Lines a Tauri + Vite project should ignore (appended if missing). */
 const GITIGNORE = ['node_modules/', 'dist/', 'src-tauri/target/', 'src-tauri/gen/schemas/', 'src-tauri/electron-resources/app/']
 
-function ensureGitignore(dir) {
+function ensureGitignore(dir, extra = []) {
   const file = path.join(dir, '.gitignore')
   const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
   const lines = new Set(existing.split('\n').map((l) => l.trim()))
-  const missing = GITIGNORE.filter((l) => !lines.has(l) && !lines.has(l.replace(/\/$/, '')))
+  const missing = [...GITIGNORE, ...extra].filter((l) => !lines.has(l) && !lines.has(l.replace(/\/$/, '')))
   if (!missing.length) return
   fs.writeFileSync(file, existing + (existing && !existing.endsWith('\n') ? '\n' : '') + missing.join('\n') + '\n')
 }
@@ -171,12 +183,16 @@ export function nativeModuleFeatures(deps = {}) {
   return [...new Set(Object.keys(NATIVE_MODULE_FEATURES).filter((name) => deps[name]).map((name) => NATIVE_MODULE_FEATURES[name]))]
 }
 
-/** Uncomment the template's lines for `features` in src-tauri/Cargo.toml. */
+/** Switch on `features` in src-tauri/Cargo.toml: uncomment the template's line, else add one. */
 function enableFeatures(tauriDir, features) {
-  replaceInFile(
-    path.join(tauriDir, 'Cargo.toml'),
-    features.map((feature) => [new RegExp(`^  # ("${feature}",)`, 'm'), '  $1']),
-  )
+  const file = path.join(tauriDir, 'Cargo.toml')
+  let text = fs.readFileSync(file, 'utf8')
+  for (const feature of features) {
+    if (new RegExp(`^  "${feature}",`, 'm').test(text)) continue
+    const commented = new RegExp(`^  # ("${feature}",)`, 'm')
+    text = commented.test(text) ? text.replace(commented, '  $1') : text.replace(/^\] \}/m, `  "${feature}",\n] }`)
+  }
+  fs.writeFileSync(file, text)
 }
 
 /** Rename the template's Rust crate and point it at tauri-plugin-electron. */
@@ -212,12 +228,27 @@ function configureTauri(appDir, { name, productName, identifier, version, specs 
   writeJson(confFile, conf)
 }
 
+/**
+ * A `src-tauri/` for `appDir` (an app run by `tauri-electron .`, which has none of
+ * its own): the template's, outside any Cargo workspace, with `features` switched on.
+ */
+export function writeTauriShell(appDir, { name, productName, identifier, version, features = [], local }) {
+  const tauriDir = path.join(appDir, 'src-tauri')
+  fs.mkdirSync(tauriDir, { recursive: true })
+  copyTree(path.join(template, 'src-tauri'), tauriDir, { force: true })
+  configureTauri(appDir, { name, productName, identifier, version, specs: dependencySpecs({ local }, appDir) })
+  enableFeatures(tauriDir, features)
+  const manifest = path.join(tauriDir, 'Cargo.toml')
+  fs.appendFileSync(manifest, '\n[workspace]\n')
+  return tauriDir
+}
+
 // --- mode 1: a new app from the template --------------------------------------------------------------
 
 function createApp(dir, options) {
   const appDir = path.resolve(dir)
   if (fs.existsSync(appDir) && fs.readdirSync(appDir).length && !options.force) {
-    fail(`${appDir} is not empty (use --force to write into it anyway)`)
+    fail(`${appDir} is not empty (use --force to write into it anyway).\nTo run the Electron app in it on Tauri: npx github:${REPO} run ${dir}\nTo add Tauri to it: --into ${dir}`)
   }
   const name = toPackageName(options.name ?? path.basename(appDir))
   const productName = options.productName ?? name
@@ -374,9 +405,22 @@ export function forgeViteEntries(source) {
   return { main: main?.entry ?? null, preloads, renderers }
 }
 
+/** The package manager the project uses, by its lockfile here or in the workspace above. */
+export function packageManager(appDir) {
+  for (let dir = appDir; ; dir = path.dirname(dir)) {
+    for (const [file, name] of [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lock', 'bun'], ['bun.lockb', 'bun'], ['package-lock.json', 'npm']]) {
+      if (fs.existsSync(path.join(dir, file))) return name
+    }
+    if (fs.existsSync(path.join(dir, '.git')) || path.dirname(dir) === dir) return 'npm'
+  }
+}
+
+/** Node's rules for package.json#main. */
+const resolvesToFile = (appDir, main) => ['', '.js', '.cjs', '.mjs', '/index.js'].some((end) => fs.statSync(path.join(appDir, main + end), { throwIfNoEntry: false })?.isFile())
+
 const exists = (appDir, file) => fs.existsSync(path.join(appDir, file))
 const firstExisting = (appDir, candidates) => candidates.find((c) => exists(appDir, c)) ?? null
-const BUILD_OUTPUT = /^(\.webpack|\.vite|dist|build|out|release|app\/dist)\//
+const BUILD_OUTPUT = /^(\.webpack|\.vite|dist|build|out|release|export|app\/dist)\//
 const SCRIPT_EXTS = ['ts', 'js', 'mjs', 'cjs', 'tsx', 'jsx']
 const withExts = (bases) => bases.flatMap((b) => SCRIPT_EXTS.map((e) => `${b}.${e}`))
 
@@ -492,6 +536,11 @@ function addToProject(dir, options) {
   const detected = detectBundler(appDir, pkg)
   if (options.bundler && !['vite', 'webpack', 'rspack'].includes(options.bundler)) fail(`--bundler must be vite, webpack or rspack`)
   const bundler = options.bundler ?? detected.bundler
+  const declaredMain = (pkg.main ?? '').replace(/^\.\//, '')
+  if (pkg.workspaces && !pkg.main) fail(`${appDir} is a workspace root, not an app: give --into the folder of the Electron app in it`)
+  // Neither sources to bundle nor a build tool whose layout is known: the app's own build output, then.
+  const plain = !options.bundler && bundler === 'vite' && !detected.forgeVite && !detected.electronVite
+  const built = options.built || (plain && declaredMain !== '' && (BUILD_OUTPUT.test(declaredMain) || !resolvesToFile(appDir, declaredMain)))
   const forge = detected.forge && bundler !== 'vite' ? detected : null
   const templatePkg = readJson(path.join(template, 'package.json'))
   const written = []
@@ -524,7 +573,23 @@ function addToProject(dir, options) {
   const deps = { ...pkg.dependencies, ...pkg.devDependencies }
   let summary
 
-  if (bundler === 'vite') {
+  if (built) {
+    const manager = packageManager(appDir)
+    const confFile = path.join(tauriDir, 'tauri.conf.json')
+    if (!skipped.includes('src-tauri/')) {
+      if (resolvesToFile(appDir, declaredMain)) {
+        const found = appBuild.findAppBuild(appDir, appBuild.projectSettings(appDir))
+        enableFeatures(tauriDir, detectFeatures(appDir, appBuild.mainCode(appDir, found.main), appBuild.pagesCode(appDir, found)))
+      }
+      const conf = readJson(confFile)
+      conf.build = { beforeBuildCommand: `${manager} run build:web`, frontendDist: '../dist-tauri' }
+      writeJson(confFile, conf)
+    }
+    const scripts = { 'tauri:dev': 'tauri-electron .', 'tauri:build': 'tauri build', 'build:web': 'tauri-electron build', tauri: 'tauri' }
+    for (const [key, value] of Object.entries(scripts)) pkg.scripts[key] ??= value
+    summary = `Runs:         what your own build writes, package.json "main" (${declaredMain}) and the
+              preloads and pages it names. Run that build first.`
+  } else if (bundler === 'vite') {
     // Electron Forge's Vite template and electron-vite: package.json#main is the build output
     // (.vite/build/main.cjs, out/main/index.js).
     const forgeVite = detected.forgeVite ?? null
@@ -599,11 +664,13 @@ Page:         ${sources.html ?? '?'} + ${sources.renderer ?? '?'}${missing.lengt
   }
 
   writeJson(pkgFile, pkg)
-  ensureGitignore(appDir)
+  ensureGitignore(appDir, built ? ['dist-tauri/'] : [])
 
   const list = (items) => items.map((i) => `  ${i}`).join('\n')
-  const pageNote =
-    bundler === 'vite'
+  const pageNote = built
+    ? `  - A preload or page the main script does not name literally: "tauri-electron": { "preload": [], "pages": [] }
+    in package.json. An npm package that cannot work here: "replace": { "<name>": false }.`
+    : bundler === 'vite'
       ? `  - Pages: every root-level *.html is built. <script src> tags without
     type="module" are bundled as modules; add type="module" yourself if you
     prefer to be explicit.`
@@ -621,9 +688,9 @@ ${written.length ? `\nWritten:\n${list(written)}` : ''}${skipped.length ? `\nKep
 ${summary}
 
 Next:
-  npm install
-  npm run tauri:dev      # tauri dev
-  npm run tauri:build    # tauri build
+  ${packageManager(appDir)} install
+  ${packageManager(appDir)} run tauri:dev      # ${pkg.scripts['tauri:dev']}
+  ${packageManager(appDir)} run tauri:build    # ${pkg.scripts['tauri:build']}
 
 Check:
 ${pageNote}
@@ -658,6 +725,9 @@ const isMain = (() => {
 if (isMain && process.argv.includes('--node-sidecar')) {
   // Its own options; see the script.
   await import('../packages/tauri-electron/bundler/node-sidecar.mjs')
+} else if (isMain && process.argv[2] === 'run') {
+  // Not awaited: main() imports this module, which would wait for a top-level await forever.
+  main(process.argv.slice(3)).catch((error) => fail(error.message))
 } else if (isMain) {
   const { options, positional } = parseArgs(process.argv.slice(2))
   if (options.help) {

@@ -6,9 +6,11 @@
 import { registerNodeModule } from '../require.js'
 import electronUpdater from '../main/electron-updater.js'
 import { installNodeLayer } from './install.js'
+import { installStackTraces } from './stack-trace.js'
 import { installMainNetworking } from '../main/global-fetch.js'
 
 installNodeLayer()
+installStackTraces()
 // Node's fetch has no same-origin policy: neither have the main process's fetch and XMLHttpRequest.
 installMainNetworking()
 

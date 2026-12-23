@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import path from '../src/path.js'
 
 describe('path shim', () => {
@@ -28,6 +28,42 @@ describe('path shim', () => {
   })
 })
 
+describe('path on Windows', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const on = (platform) => vi.stubGlobal('process', { platform, cwd: () => 'C:\\work' })
+
+  it('takes real Windows paths apart and puts them together by their own rules', () => {
+    on('win32')
+    const data = 'C:\\Users\\me\\AppData\\app'
+    expect(path.basename(data)).toBe('app')
+    expect(path.dirname(data)).toBe('C:\\Users\\me\\AppData')
+    expect(path.isAbsolute(data)).toBe(true)
+    expect(path.extname('C:\\a.b\\c')).toBe('')
+    expect(path.join(data, '..', 'other/x.json')).toBe('C:\\Users\\me\\AppData\\other\\x.json')
+    expect(path.join('', data, 'x')).toBe(`${data}\\x`)
+    expect(path.resolve(data, 'x')).toBe(`${data}\\x`)
+    expect(path.resolve('/src', data)).toBe(data)
+    expect(path.relative(data, `${data}\\a\\b`)).toBe('a\\b')
+    expect(path.parse(`${data}\\c.txt`)).toEqual({ root: 'C:\\', dir: data, base: 'c.txt', ext: '.txt', name: 'c' })
+    expect(path.format({ dir: data, base: 'c.txt' })).toBe(`${data}\\c.txt`)
+    expect(path.dirname('\\\\server\\share\\a\\b')).toBe('\\\\server\\share\\a')
+  })
+
+  it("leaves the app's own paths as they are", () => {
+    on('win32')
+    expect(path.join('/src/main', '../index.html')).toBe('/src/index.html')
+    expect(path.resolve('C:\\x', '/src', 'a.js')).toBe('/src/a.js')
+    expect(path.dirname('/src/a.js')).toBe('/src')
+    expect(path.posix.basename('C:\\a')).toBe('C:\\a')
+  })
+
+  it('knows no drives elsewhere', () => {
+    on('linux')
+    expect(path.basename('C:\\a')).toBe('C:\\a')
+    expect(path.isAbsolute('C:\\a')).toBe(false)
+  })
+})
+
 describe('path.win32', async () => {
   const nodePath = await import('node:path')
   const W = nodePath.win32
@@ -41,7 +77,7 @@ describe('path.win32', async () => {
   it('is a real Windows implementation, while path stays POSIX', () => {
     expect(ours.sep).toBe('\\')
     expect(ours.delimiter).toBe(';')
-    expect(ours.posix).toBe(path)
+    expect(ours.posix).toBe(path.posix)
     expect(path.sep).toBe('/')
     expect(ours.join('C:\\Users\\me', 'AppData', '../x.json')).toBe('C:\\Users\\me\\x.json')
   })

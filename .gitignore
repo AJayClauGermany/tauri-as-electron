@@ -2,5 +2,6 @@ node_modules/
 dist/
 target/
 **/src-tauri/gen/schemas/
+crates/tauri-electron-shell/gen/
 *.log
 .DS_Store

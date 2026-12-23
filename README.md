@@ -6,6 +6,17 @@ interface and implementing it on top of Tauri and its official plugins.
 The goal: moving an Electron project means aliasing `electron` and changing
 very little code.
 
+**Try it on an Electron app you have.** Build the app as usual, then run this in its
+folder, where you would type `electron .`:
+
+```bash
+npx github:AJayClauGermany/tauri-as-electron run .
+```
+
+No config files, no changes to the app. Six open-source apps (among them
+LosslessCut, FreeTube and MarkText) start this way on Linux:
+[docs/REAL-APPS.md](docs/REAL-APPS.md) has what works in each and what does not.
+
 ```js
 // src/main.js — unchanged Electron code, running on Tauri
 import { app, BrowserWindow, ipcMain } from 'electron'
@@ -25,6 +36,7 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 | --- | --- |
 | [`packages/tauri-electron`](packages/tauri-electron) | The library. `import … from 'electron'` resolves here. Includes a Vite plugin (`tauri-electron/vite`) that sets everything up, and a webpack / rspack plugin (`tauri-electron/webpack`) for projects that build with those. |
 | [`crates/tauri-plugin-electron`](crates/tauri-plugin-electron) | Small Rust plugin for what Tauri's JS API and official plugins cannot do: `sendSync`, `process.argv`/`env`, devtools, `shell.trashItem`, `protocol.handle`, navigation and macOS app events. |
+| [`crates/tauri-electron-shell`](crates/tauri-electron-shell) | The prebuilt program behind `tauri-electron .`, which runs any app without compiling. [`shell.yml`](.github/workflows/shell.yml) builds it for Linux, macOS and Windows. |
 | [`templates/tauri-electron-app`](templates/tauri-electron-app) | Starter template: an Electron-shaped project (main / preload / renderer) that builds as a Tauri app. |
 | [`scripts/create-app.mjs`](scripts/create-app.mjs) | `npx github:AJayClauGermany/tauri-as-electron my-app` (new app from the template) or `--into <dir>` (add Tauri to an existing Electron project; Vite, webpack, rspack, Electron Forge's webpack or Vite plugin, or electron-vite). |
 | [`apps/kitchen-sink`](apps/kitchen-sink) | Exercises ~100 Electron APIs. Runs unchanged on **both** Tauri and real Electron, so you can compare behaviour side by side. |
@@ -33,6 +45,7 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 | [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md) | What is implemented, partial, or missing, and the behavioural differences. |
 | [`docs/TARGET-APPS.md`](docs/TARGET-APPS.md) | The Electron APIs VS Code and GitHub Desktop rely on, and where each one stands. |
 | [`docs/APP-SURVEY.md`](docs/APP-SURVEY.md) | How 30 open-source Electron apps use Electron, what blocks each of them, and the scripts behind it ([`scripts/survey`](scripts/survey)). |
+| [`docs/REAL-APPS.md`](docs/REAL-APPS.md) | Six open-source Electron apps run unchanged with `tauri-electron .`: results, what broke, and what to try when yours does not start. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ranked checklist of what to build next, from that survey. |
 
 No UI framework is assumed: the template and kitchen sink are plain HTML,
@@ -89,6 +102,11 @@ runs JavaScript only inside webviews, so:
 Nothing is published to npm or crates.io yet; both halves install from this
 repository. Requires Node 20+, Rust, and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+To run an app without adding anything to it, use `run .` as above. It downloads a
+prebuilt program (about 9 MB) for this version and platform; where there is none, it compiles
+it, which needs Rust and takes a few minutes the first time. To put it in the project's scripts,
+install `github:AJayClauGermany/tauri-as-electron` and write `tauri-electron .` for `electron .`.
 
 Add Tauri to an existing Electron project (your code is not touched; the
 bundler, Vite, webpack or rspack, is detected from `package.json`):

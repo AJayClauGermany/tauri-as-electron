@@ -25,7 +25,9 @@ describe('repository root as the GitHub-installable package', () => {
 
   it('packs the library, the template and the scaffolder', () => {
     expect(root.files).toEqual(expect.arrayContaining(['packages/tauri-electron/src', 'packages/tauri-electron/vite.js', 'templates/tauri-electron-app', 'scripts/create-app.mjs']))
-    expect(root.bin).toEqual({ 'create-tauri-electron-app': './scripts/create-app.mjs' })
-    expect(fs.existsSync(path.join(repo, root.bin['create-tauri-electron-app']))).toBe(true)
+    // `tauri-electron .` compiles the crate of the installed package, at the locked versions.
+    expect(root.files).toEqual(expect.arrayContaining(['crates/tauri-plugin-electron', 'Cargo.lock']))
+    expect(root.bin).toEqual({ 'tauri-as-electron': './scripts/create-app.mjs', 'create-tauri-electron-app': './scripts/create-app.mjs', 'tauri-electron': './packages/tauri-electron/bundler/cli.mjs' })
+    for (const file of Object.values(root.bin)) expect(fs.existsSync(path.join(repo, file)), file).toBe(true)
   })
 })

@@ -1,0 +1,113 @@
+name: Prebuilt shell
+
+# The program `tauri-electron .` downloads (crates/tauri-electron-shell, see
+# packages/tauri-electron/bundler/shell.mjs). Built and started on every platform for
+# pull requests that change it; published from main, as the release `shell-<hash>`.
+on:
+  pull_request:
+    paths: &sources
+      - crates/**
+      - Cargo.*
+      - packages/tauri-electron/**
+      - scripts/**
+      - .github/workflows/shell.yml
+  push:
+    branches: [main]
+    paths: *sources
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shell-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      published: ${{ steps.version.outputs.published }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="shell-$(node packages/tauri-electron/bundler/shell.mjs hash)"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          # One file per platform of `build`: a release that lacks some (no runner was free) is completed.
+          files=$(gh release view "$release" --json assets --jq '.assets | length' 2> /dev/null || echo 0)
+          if [ "$files" -ge 5 ]; then echo "published=true" >> "$GITHUB_OUTPUT"; fi
+
+  build:
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.published != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu with WebKitGTK 4.1: the program runs on it and anything newer.
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          # The program may compile and the app not run.
+          cache-on-failure: true
+      - name: Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev xvfb
+      - run: npm ci
+      - run: cargo build --locked --profile shell -p tauri-electron-shell
+      - name: Run an app with it
+        run: |
+          export TAURI_ELECTRON_SHELL="$PWD/target/shell/tauri-electron-shell${{ runner.os == 'Windows' && '.exe' || '' }}"
+          ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node scripts/shell-smoke/run.mjs
+      - name: Pack
+        run: |
+          mkdir out
+          gzip -9 -c target/shell/tauri-electron-shell${{ runner.os == 'Windows' && '.exe' || '' }} > "out/$(node packages/tauri-electron/bundler/shell.mjs asset)"
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shell-${{ matrix.os }}
+          path: out/*
+          compression-level: 0
+
+  publish:
+    needs: [version, build]
+    # What was built on the platforms where it worked; the others compile.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.version.outputs.published != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ needs.version.outputs.release }}
+        run: |
+          if gh release view "$RELEASE" > /dev/null 2>&1; then
+            gh release upload "$RELEASE" out/* --clobber
+            exit
+          fi
+          gh release create "$RELEASE" out/* --prerelease --target "$GITHUB_SHA" --title "Prebuilt shell ${RELEASE#shell-}" \
+            --notes 'Downloaded by `tauri-electron .` when it runs an app, so that nothing has to be compiled. Not something to install by hand.'

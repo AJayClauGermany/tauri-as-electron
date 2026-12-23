@@ -3,9 +3,9 @@
  * `/` as separators, case-insensitive comparisons), so that real Windows
  * paths from `app.getPath()` or `fs` can be taken apart and put together.
  *
- * `path` itself stays POSIX on every platform: the project-relative paths the
- * bundler plugins give `__dirname` are POSIX, and BrowserWindow#loadFile
- * relies on that.
+ * `path` itself (../path.js) uses these rules for real Windows paths on
+ * Windows only: the project-relative paths the bundler plugins give
+ * `__dirname` are POSIX, and BrowserWindow#loadFile relies on that.
  */
 import { matchesGlob as globMatches } from '../internal/glob.js'
 

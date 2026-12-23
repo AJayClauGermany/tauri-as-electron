@@ -8,6 +8,7 @@
  * tauri-electron's `events` and `buffer`, so its streams are the same
  * EventEmitters and emit the same Buffers as the rest of the app.
  */
+import '../internal/symbols.js'
 import Stream from 'readable-stream/lib/stream.js'
 
 export const {
