@@ -91,6 +91,7 @@
     "packages/tauri-electron/webpack.cjs",
     "packages/tauri-electron/bundler",
     "packages/tauri-electron/README.md",
+    "packages/tauri-electron/package.json",
     "crates/tauri-plugin-electron",
     "crates/tauri-electron-shell",
     "Cargo.lock",

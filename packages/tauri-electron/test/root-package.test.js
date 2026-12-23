@@ -25,6 +25,8 @@ describe('repository root as the GitHub-installable package', () => {
 
   it('packs the library, the template and the scaffolder', () => {
     expect(root.files).toEqual(expect.arrayContaining(['packages/tauri-electron/src', 'packages/tauri-electron/vite.js', 'templates/tauri-electron-app', 'scripts/create-app.mjs']))
+    // vite.js reads the library's exports and dependencies from it.
+    expect(root.files).toContain('packages/tauri-electron/package.json')
     // `tauri-electron .` compiles the crate of the installed package, at the locked versions.
     expect(root.files).toEqual(expect.arrayContaining(['crates/tauri-plugin-electron', 'Cargo.lock']))
     expect(root.bin).toEqual({ 'tauri-as-electron': './scripts/create-app.mjs', 'create-tauri-electron-app': './scripts/create-app.mjs', 'tauri-electron': './packages/tauri-electron/bundler/cli.mjs' })

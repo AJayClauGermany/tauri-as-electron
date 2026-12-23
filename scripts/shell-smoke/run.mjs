@@ -4,15 +4,33 @@
  *
  *   TAURI_ELECTRON_SHELL=target/shell/tauri-electron-shell node scripts/shell-smoke/run.mjs
  *
- * Other options (`--compile`) are passed on. On Linux without a display, under xvfb-run.
+ * `--packed` uses the package npm makes of this repository, installed in a folder of its own,
+ * as `npx github:…` does (Linux and macOS). Other options (`--compile`) are passed on. On Linux without a display, under xvfb-run.
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = (file) => fileURLToPath(new URL(file, import.meta.url))
 const limit = Number(process.env.SMOKE_TIMEOUT ?? 90) * 1000
-const child = spawn(process.execPath, [here('../../packages/tauri-electron/bundler/cli.mjs'), ...process.argv.slice(2), here('./app'), '--smoke-flag'], { stdio: ['ignore', 'pipe', 'pipe'] })
+const options = process.argv.slice(2).filter((option) => option !== '--packed')
+let cli = here('../../packages/tauri-electron/bundler/cli.mjs')
+let app = here('./app')
+if (process.argv.includes('--packed')) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-smoke-packed-'))
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }))
+  const npm = (...args) => execFileSync('npm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+  const [{ filename }] = JSON.parse(npm('pack', here('../..'), '--pack-destination', dir, '--json'))
+  npm('install', '--prefix', path.join(dir, 'tool'), '--no-audit', '--no-fund', path.join(dir, filename))
+  cli = path.join(dir, 'tool/node_modules/tauri-as-electron/packages/tauri-electron/bundler/cli.mjs')
+  // Outside the repository, whose node_modules would hide what the package lacks.
+  app = path.join(dir, 'app')
+  fs.cpSync(here('./app'), app, { recursive: true, filter: (file) => path.basename(file) !== 'node_modules' })
+}
+const child = spawn(process.execPath, [cli, ...options, app, '--smoke-flag'], { stdio: ['ignore', 'pipe', 'pipe'] })
 let output = ''
 for (const stream of [child.stdout, child.stderr]) {
   stream.on('data', (chunk) => {
