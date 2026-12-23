@@ -37,6 +37,7 @@ child.on('close', (code) => {
     userData: 'com.example.shell-smoke',
     file: 'written',
     page: 'sync Shell smoke',
+    asked: 'smoke://bundle/index.html',
     scheme: process.platform === 'win32' ? 'http:' : 'smoke:',
   })
   assert.equal(code, 0)

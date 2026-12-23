@@ -15,7 +15,10 @@ app.whenReady().then(async () => {
   fs.writeFileSync(file, 'written')
   report.file = fs.readFileSync(file, 'utf8')
   fs.rmSync(path.dirname(file), { recursive: true })
-  protocol.handle('smoke', () => new Response('<!doctype html><title>own scheme</title><script>window.smoke.report(location.protocol)</script>', { headers: { 'content-type': 'text/html' } }))
+  protocol.handle('smoke', (request) => {
+    report.asked = request.url
+    return new Response('<!doctype html><title>own scheme</title><script>window.smoke.report(location.protocol)</script>', { headers: { 'content-type': 'text/html' } })
+  })
   ipcMain.on('sync', (event) => (event.returnValue = 'sync'))
   const win = new BrowserWindow({ width: 400, height: 300, webPreferences: { preload: path.join(__dirname, 'preload.js') } })
   let next = page(win)

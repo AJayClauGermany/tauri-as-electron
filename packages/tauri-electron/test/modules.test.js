@@ -43,6 +43,10 @@ describe('protocol', () => {
     expect(toNativeSchemeUrl('app://localhost/a', 'linux')).toBe('app://localhost/a')
     expect(fromNativeSchemeUrl('http://app.localhost/a?x', 'app', 'win32')).toBe('app://localhost/a?x')
     expect(fromNativeSchemeUrl('app://localhost/a', 'app', 'linux')).toBe('app://localhost/a')
+    // The host, which the Windows form has no place for, is what the page was loaded with.
+    expect(toNativeSchemeUrl('hosted://bundle/index.html', 'win32')).toBe('http://hosted.localhost/index.html')
+    expect(fromNativeSchemeUrl('hosted://localhost/a.js?b', 'hosted', 'win32')).toBe('hosted://bundle/a.js?b')
+    expect(fromNativeSchemeUrl('http://hosted.localhost/a.js', 'hosted', 'win32')).toBe('hosted://bundle/a.js')
   })
 
   it('tracks handled schemes', async () => {

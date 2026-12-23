@@ -1615,7 +1615,7 @@ export class BrowserWindow extends EventEmitter {
       this._createNative(url)
     } else if (this.webContents._alive && this._hasBootstrap(url)) {
       this.webContents._alive = false
-      this.webContents._post({ type: 'command', name: 'navigate', url: absoluteAppUrl(url) })
+      this.webContents._post({ type: 'command', name: 'navigate', url: absoluteAppUrl(toNativeSchemeUrl(url)) })
     } else if (this._hasViews?.() || (hasNativePlugin() && this._native && !this._creating)) {
       // A page without the bootstrap (remote or blank) cannot navigate itself: Rust navigates the
       // webview in place, which keeps its history (and the child views of ./views.js).

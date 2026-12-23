@@ -32,24 +32,33 @@ export function isCustomScheme(url) {
   return Boolean(match) && !BUILTIN.has(match[1].toLowerCase()) && match[1].toLowerCase() !== 'tauri'
 }
 
+/**
+ * The host the app last loaded a page of each scheme from. Windows and Android have no
+ * room for it (`http://<scheme>.localhost`), and handlers check it (`host === 'bundle'`,
+ * as in Electron's security guide). Apps use one host per scheme.
+ */
+const hosts = new Map()
+
 /** `scheme://host/path` -> the URL Tauri serves it at on this platform. */
 export function toNativeSchemeUrl(url, onPlatform = platform) {
   if (!isCustomScheme(url)) return String(url)
   if (onPlatform !== 'win32' && onPlatform !== 'android') return String(url)
   const match = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i.exec(String(url))
   if (!match) return String(url)
-  const [, scheme, , rest] = match
+  const [, scheme, host, rest] = match
+  if (host) hosts.set(scheme.toLowerCase(), host)
   return `http://${scheme.toLowerCase()}.localhost${rest.startsWith('/') ? rest : `/${rest}`}`
 }
 
 /** The URL Tauri reports -> the `scheme://` URL Electron handlers expect. */
 export function fromNativeSchemeUrl(url, scheme, onPlatform = platform) {
-  const prefix = `http://${scheme.toLowerCase()}.localhost`
-  if ((onPlatform === 'win32' || onPlatform === 'android') && String(url).toLowerCase().startsWith(prefix)) {
-    const rest = String(url).slice(prefix.length)
-    return `${scheme}://localhost${rest.startsWith('/') ? rest : `/${rest}`}`
-  }
-  return String(url)
+  if (onPlatform !== 'win32' && onPlatform !== 'android') return String(url)
+  // Rust passes `<scheme>://localhost/…`, which the webview layer made of the http form.
+  const name = scheme.toLowerCase()
+  const prefix = [`http://${name}.localhost`, `${name}://localhost`].find((start) => String(url).toLowerCase().startsWith(start))
+  if (!prefix) return String(url)
+  const rest = String(url).slice(prefix.length)
+  return `${scheme}://${hosts.get(name) ?? 'localhost'}${rest.startsWith('/') ? rest : `/${rest}`}`
 }
 
 async function serializeResponse(response) {
