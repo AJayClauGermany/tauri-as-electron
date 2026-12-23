@@ -18,9 +18,11 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { prebuiltShell } from './shell.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE = path.resolve(here, '../../..')
+const CREATE_APP = pathToFileURL(path.join(PACKAGE, 'scripts/create-app.mjs')).href
 
 const HELP = `
 Usage:
@@ -37,6 +39,8 @@ Options:
   --out <folder>      build: where to write (default: dist-tauri)
   --packaged          app.isPackaged is true: the app's own pages, not its development server
   --port <number>     run: the local port the app's files are served on (default: 14200, or the next free one)
+  --compile           compile the Rust side, not the prebuilt program (an app with a src-tauri/
+                      of its own always does)
   -h, --help          this text
 
 The same can be set in package.json, with replacements for npm packages (a file,
@@ -46,7 +50,16 @@ or false for one the app can do without):
 Environment:
   ELECTRON_ENABLE_LOGGING=1   print the windows' console too, as Electron does
   CARGO_TARGET_DIR            where to compile (default: a folder in the user's cache)
+  TAURI_ELECTRON_SHELL        a program to use as the prebuilt one
+  TAURI_ELECTRON_MIRROR       where to download it from (default: this project's GitHub releases)
 `.trim()
+
+const LIBRARIES = `
+tauri-electron: the program did not start. If a library is missing above, install the system's webview:
+  Debian, Ubuntu   sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3
+  Fedora           sudo dnf install webkit2gtk4.1 libappindicator-gtk3 libxdo
+  Arch             sudo pacman -S webkit2gtk-4.1 libappindicator-gtk3 xdotool
+or compile it for this system with --compile.`.trim()
 
 function fail(message) {
   console.error(`tauri-electron: ${message}`)
@@ -68,6 +81,7 @@ export function parseArgs(argv) {
     else if (arg === '--features') options.features.push(...value().split(/[\s,]+/).filter(Boolean))
     else if (arg === '--out') options.out = value()
     else if (arg === '--packaged') options.packaged = true
+    else if (arg === '--compile') options.compile = true
     else if (arg === '--port') options.port = Number(value())
     else if (!options.path && !arg.startsWith('-')) {
       options.path = arg
@@ -131,11 +145,9 @@ function cacheDir() {
   return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'tauri-electron')
 }
 
-/** The project's src-tauri/, or one generated for it. */
-async function tauriShell(root, workDir, features) {
-  const own = path.join(root, 'src-tauri')
-  if (fs.existsSync(path.join(own, 'Cargo.toml'))) return { dir: own, generated: false }
-  const { writeTauriShell, toPackageName, toIdentifier } = await import(pathToFileURL(path.join(PACKAGE, 'scripts/create-app.mjs')).href)
+/** The app's name, version and identifier, from its package.json. */
+async function identity(root) {
+  const { toPackageName, toIdentifier } = await import(CREATE_APP)
   let pkg = {}
   try {
     pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
@@ -144,7 +156,13 @@ async function tauriShell(root, workDir, features) {
   }
   const name = toPackageName(pkg.name ?? path.basename(root)).replace(/[^a-z0-9_-]/g, '-').replace(/^(\d)/, 'app-$1')
   const version = /^\d+\.\d+\.\d+/.exec(pkg.version ?? '')?.[0] ?? '0.0.0'
-  const settings = { name, productName: pkg.productName ?? pkg.build?.productName ?? name, identifier: identifierOf(pkg, toIdentifier(name)), version, features, local: PACKAGE }
+  return { name, productName: pkg.productName ?? pkg.build?.productName ?? name, identifier: identifierOf(pkg, toIdentifier(name)), version }
+}
+
+/** A src-tauri/ for an app that has none, to compile. */
+async function generatedShell(workDir, app, { schemes, features }) {
+  const { writeTauriShell } = await import(CREATE_APP)
+  const settings = { ...app, features, local: PACKAGE }
   const dir = path.join(workDir, 'src-tauri')
   // Rewritten only when something in it changes: Cargo rebuilds by file times.
   const stamp = crypto.createHash('sha256').update(JSON.stringify(settings)).digest('hex')
@@ -157,7 +175,25 @@ async function tauriShell(root, workDir, features) {
     if (fs.existsSync(lock)) fs.copyFileSync(lock, path.join(dir, 'Cargo.lock'))
     fs.writeFileSync(stampFile, stamp)
   }
+  // build.rs reads the file.
+  writeIfChanged(path.join(dir, 'electron-schemes.json'), JSON.stringify(schemes) + '\n')
   return { dir, generated: true }
+}
+
+/** The program that runs the app, and what it needs in its environment. */
+async function shellProgram(root, workDir, { port, features, compile }) {
+  const own = path.join(root, 'src-tauri')
+  if (fs.existsSync(path.join(own, 'Cargo.toml'))) return { program: await cargoBuild({ dir: own, generated: false }, { port, features }) }
+  const app = await identity(root)
+  // The schemes the app handles, found in its sources.
+  const { default: shared } = await import('./shared.cjs')
+  const schemes = shared.collectSchemes(root)
+  if (!compile) {
+    const { program, reason } = await prebuiltShell(cacheDir(), { features })
+    if (program) return { program, prebuilt: true, env: { TAURI_ELECTRON_SHELL_APP: JSON.stringify({ ...app, devUrl: `http://localhost:${port}`, schemes, features }) } }
+    console.log(`tauri-electron: ${reason}; compiling it instead (needs Rust; a few minutes the first time)`)
+  }
+  return { program: await cargoBuild(await generatedShell(workDir, app, { schemes, features }), { port, features }) }
 }
 
 const identifierOf = (pkg, fallback) => (/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(pkg.build?.appId ?? '') ? pkg.build.appId : fallback)
@@ -248,18 +284,14 @@ async function run(options) {
   const features = [...new Set([...detectFeatures(root, appBuild.mainCode(root, found.main), appBuild.pagesCode(root, found)), ...(settings.features ?? []), ...options.features])]
   await buildWeb({ root, main, ...options }, { outDir: web, live: true, rendererConsole: Boolean(process.env.ELECTRON_ENABLE_LOGGING) }).catch(buildFailed)
   const { server, port } = await serve(web, root, options.port)
-  const shell = await tauriShell(root, workDir, features)
-  // The schemes the app handles, found in its sources (build.rs reads the file).
-  const { default: shared } = await import('./shared.cjs')
-  const schemes = shared.collectSchemes(root)
-  if (shell.generated) writeIfChanged(path.join(shell.dir, 'electron-schemes.json'), JSON.stringify(schemes) + '\n')
-  const program = await cargoBuild(shell, { port, features })
-  const app = spawn(program, options.appArgs, { cwd: process.cwd(), stdio: 'inherit' })
+  const { program, env, prebuilt } = await shellProgram(root, workDir, { port, features, compile: options.compile })
+  const app = spawn(program, options.appArgs, { cwd: process.cwd(), stdio: 'inherit', env: { ...process.env, ...env } })
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => app.kill(signal))
   app.on('error', (error) => fail(String(error)))
   app.on('exit', (code, signal) => {
     server.close()
     server.closeAllConnections?.()
+    if (prebuilt && code === 127) console.error(LIBRARIES)
     process.exit(signal ? 1 : code ?? 0)
   })
 }

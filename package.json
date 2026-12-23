@@ -91,6 +91,7 @@
     "packages/tauri-electron/bundler",
     "packages/tauri-electron/README.md",
     "crates/tauri-plugin-electron",
+    "crates/tauri-electron-shell",
     "Cargo.lock",
     "templates/tauri-electron-app",
     "scripts/create-app.mjs",

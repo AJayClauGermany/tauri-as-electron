@@ -3,13 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import http from 'node:http'
+import { spawn } from 'node:child_process'
+import { gzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { build } from 'vite'
 import appBuild from '../bundler/app-build.cjs'
 import shared from '../bundler/shared.cjs'
 import { detectFeatures, parseArgs } from '../bundler/cli.mjs'
+import { prebuiltShell, shellHash, shellSources, SHELL_FEATURES } from '../bundler/shell.mjs'
 import { electronBuild } from '../vite.js'
 import { allowRuntimeInPolicy, injectRendererScript } from '../src/internal/page-html.js'
 
@@ -62,27 +65,74 @@ describe('the command line', () => {
     expect(parseArgs(['build', 'app', '--out', 'web'])).toMatchObject({ command: 'build', path: 'app', out: 'web' })
   })
 
-  // The two scripts import each other: a top-level await in either one hangs here.
-  it.skipIf(process.platform === 'win32').each([['tauri-electron', ['packages/tauri-electron/bundler/cli.mjs']], ['tauri-as-electron run', ['scripts/create-app.mjs', 'run']]])(
-    '%s bundles, compiles and starts the app',
-    (_name, [script, ...args]) => {
+  // Its program reports how it was started; `cargo` stands in for the compiler.
+  const PROGRAM = '#!/bin/sh\necho "STARTED $* $TAURI_ELECTRON_SHELL_APP"\n'
+  const start = (script, args, env = {}) =>
+    new Promise((resolve) => {
       write({
-        'package.json': { name: 'started', main: 'main.js' },
-        'main.js': "new (require('electron').BrowserWindow)()",
-        // Stands in for the compiler: its program reports how it was started.
+        'package.json': { name: 'started', productName: 'Started App', main: 'main.js' },
+        'main.js': "new (require('electron').BrowserWindow)(); require('electron').protocol.handle('app', () => {}); app.requestSingleInstanceLock()",
         'bin/cargo': `#!/bin/sh\necho '{"reason":"compiler-artifact","executable":"${root}/bin/program"}'\n`,
-        'bin/program': '#!/bin/sh\necho "STARTED $*"\n',
+        'bin/program': PROGRAM,
       })
       for (const file of ['cargo', 'program']) fs.chmodSync(path.join(root, 'bin', file), 0o755)
       const repo = fileURLToPath(new URL('../../..', import.meta.url))
-      const env = { ...process.env, PATH: `${root}/bin${path.delimiter}${process.env.PATH}`, XDG_CACHE_HOME: path.join(root, 'cache'), CARGO_TARGET_DIR: path.join(root, 'target') }
-      const { stdout, stderr, status } = spawnSync(process.execPath, [path.join(repo, script), ...args, '.', '--app-flag'], { cwd: root, env, encoding: 'utf8', timeout: 45_000 })
-      expect(stdout + stderr).toContain('STARTED --app-flag')
+      const child = spawn(process.execPath, [path.join(repo, script), ...args, '.', '--app-flag'], {
+        cwd: root,
+        env: { ...process.env, PATH: `${root}/bin${path.delimiter}${process.env.PATH}`, XDG_CACHE_HOME: path.join(root, 'cache'), CARGO_TARGET_DIR: path.join(root, 'target'), ...env },
+        timeout: 45_000,
+      })
+      let output = ''
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (output += chunk))
+      child.on('close', (status) => resolve({ output, status }))
+    })
+  const posix = it.skipIf(process.platform === 'win32')
+
+  // The two scripts import each other: a top-level await in either one hangs here.
+  posix.each([['tauri-electron', ['packages/tauri-electron/bundler/cli.mjs']], ['tauri-as-electron run', ['scripts/create-app.mjs', 'run']]])(
+    '%s --compile bundles, compiles and starts the app',
+    async (_name, [script, ...args]) => {
+      const { output, status } = await start(script, [...args, '--compile'])
+      expect(output).toContain('STARTED --app-flag')
       expect(status).toBe(0)
       expect(fs.existsSync(path.join(root, 'node_modules/.tauri-electron/src-tauri/Cargo.toml'))).toBe(true)
     },
     60_000,
   )
+
+  posix('downloads the prebuilt program once and tells it which app it runs', async () => {
+    const asked = []
+    let there = false
+    const server = http.createServer((req, res) => {
+      asked.push(req.url)
+      if (there) res.end(gzipSync(PROGRAM))
+      else res.writeHead(404).end()
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const env = { TAURI_ELECTRON_MIRROR: `http://127.0.0.1:${server.address().port}/`, NO_PROXY: '*' }
+    const run = () => start('packages/tauri-electron/bundler/cli.mjs', [], env)
+    try {
+      // Not published yet: compiles.
+      expect((await run()).output).toMatch(/no prebuilt program for this version[^]*compiling[^]*STARTED --app-flag \n/)
+      there = true
+      const { output } = await run()
+      const app = JSON.parse(/STARTED --app-flag (.*)/.exec(output)[1])
+      expect(app).toEqual({ name: 'started', productName: 'Started App', version: '0.0.0', identifier: 'com.example.started', devUrl: expect.stringMatching(/^http:\/\/localhost:\d+$/), schemes: ['app'], features: ['single-instance'] })
+      expect((await run()).output).toContain('STARTED')
+      const url = `/shell-${shellHash()}/tauri-electron-shell-${process.platform}-${process.arch}.gz`
+      expect(asked).toEqual([url, url])
+    } finally {
+      server.close()
+    }
+  }, 60_000)
+
+  it('knows which features and sources the prebuilt program has', async () => {
+    const repo = fileURLToPath(new URL('../../..', import.meta.url))
+    const manifest = fs.readFileSync(path.join(repo, 'crates/tauri-electron-shell/Cargo.toml'), 'utf8')
+    expect([.../features = \[([^\]]*)\] \}\s*$/.exec(manifest)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])).toEqual(SHELL_FEATURES)
+    expect(shellSources(repo)).toEqual(expect.arrayContaining(['Cargo.lock', 'crates/tauri-electron-shell/tauri.conf.json', 'crates/tauri-plugin-electron/src/lib.rs']))
+    expect(await prebuiltShell(root, { features: ['updater'] })).toEqual({ reason: 'the prebuilt program does not have the feature updater' })
+  })
 
   it('finds the Cargo features an app needs', () => {
     write({ 'package.json': { dependencies: { keytar: '1' } } })

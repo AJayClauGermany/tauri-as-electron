@@ -581,9 +581,11 @@ wave is about starting apps, not about API coverage.
 - [x] **F4. `--into` for projects whose `main` is build output.**
 - [ ] **F5. The same six apps on macOS and Windows.** Nothing above has run there, and
   `path` on Windows (below) is expected to be the first thing to break. Effort M each.
-- [ ] **F6. Prebuilt shell.** The first run compiles several hundred crates and needs Rust
-  installed; `electron .` needs neither. A binary per platform with all
-  features on, downloaded by the command, removes the largest hurdle to trying it. Effort M.
+- [x] **F6. Prebuilt shell.** The first run compiled several hundred crates and needed Rust;
+  `electron .` needs neither.
+  *Done: one program with all features (`crates/tauri-electron-shell`, 9 MB to download), told
+  at start-up which app it runs; released by CI under a hash of the Rust sources, compiled as
+  before when there is none. The six apps start in 2 to 7 seconds with it.*
 - [ ] **F7. Development servers.** `tauri-electron .` has no hot reload, and apps that
   pick their dev server by `!app.isPackaged` need `--packaged`. Effort M.
 - [x] **F8. Requests from other origins' frames.** The synchronous bridge took an

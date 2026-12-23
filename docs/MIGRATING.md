@@ -36,7 +36,10 @@ npx github:AJayClauGermany/tauri-as-electron run .
 
 This is `electron .` on Tauri. It runs the files `package.json#main` leads to (your
 build output, if that is what `main` is), and keeps what it generates in
-`node_modules/.tauri-electron`. The first run compiles the Rust side. Arguments after
+`node_modules/.tauri-electron`. The program that runs it is
+downloaded once per version, so Rust is not needed; if there is none for your platform or
+commit, or the project has a `src-tauri/` of its own, it is compiled (`--compile` asks for
+that). Arguments after
 the path go to the app; options go before it (`run --help`), most usefully
 `--packaged` for apps that otherwise expect their development server. There is no hot
 reload: rebuild and run again. [REAL-APPS.md](REAL-APPS.md) lists apps that run this way

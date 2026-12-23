@@ -36,6 +36,7 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 | --- | --- |
 | [`packages/tauri-electron`](packages/tauri-electron) | The library. `import … from 'electron'` resolves here. Includes a Vite plugin (`tauri-electron/vite`) that sets everything up, and a webpack / rspack plugin (`tauri-electron/webpack`) for projects that build with those. |
 | [`crates/tauri-plugin-electron`](crates/tauri-plugin-electron) | Small Rust plugin for what Tauri's JS API and official plugins cannot do: `sendSync`, `process.argv`/`env`, devtools, `shell.trashItem`, `protocol.handle`, navigation and macOS app events. |
+| [`crates/tauri-electron-shell`](crates/tauri-electron-shell) | The prebuilt program behind `tauri-electron .`, which runs any app without compiling. [`shell.yml`](.github/workflows/shell.yml) builds it for Linux, macOS and Windows. |
 | [`templates/tauri-electron-app`](templates/tauri-electron-app) | Starter template: an Electron-shaped project (main / preload / renderer) that builds as a Tauri app. |
 | [`scripts/create-app.mjs`](scripts/create-app.mjs) | `npx github:AJayClauGermany/tauri-as-electron my-app` (new app from the template) or `--into <dir>` (add Tauri to an existing Electron project; Vite, webpack, rspack, Electron Forge's webpack or Vite plugin, or electron-vite). |
 | [`apps/kitchen-sink`](apps/kitchen-sink) | Exercises ~100 Electron APIs. Runs unchanged on **both** Tauri and real Electron, so you can compare behaviour side by side. |
@@ -102,8 +103,9 @@ Nothing is published to npm or crates.io yet; both halves install from this
 repository. Requires Node 20+, Rust, and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
-To run an app without adding anything to it, use `run .` as above (the first
-run compiles the Rust side, which takes a few minutes). To put it in the project's scripts,
+To run an app without adding anything to it, use `run .` as above. It downloads a
+prebuilt program (about 9 MB) for this version and platform; where there is none, it compiles
+it, which needs Rust and takes a few minutes the first time. To put it in the project's scripts,
 install `github:AJayClauGermany/tauri-as-electron` and write `tauri-electron .` for `electron .`.
 
 Add Tauri to an existing Electron project (your code is not touched; the

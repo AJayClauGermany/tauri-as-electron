@@ -63,6 +63,7 @@ mod downloads;
 mod drag_out;
 mod dropped_files;
 mod features;
+pub use features::RUN_TIME_FEATURES;
 #[cfg(feature = "file-urls")]
 mod file_urls;
 #[cfg(desktop)]
@@ -714,7 +715,7 @@ fn is_app_page<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
     if trusted_origins::is_scheme_url("tauri", &url) {
         return true;
     }
-    cfg!(debug_assertions)
+    tauri::is_dev()
         && app
             .config()
             .build
@@ -763,7 +764,7 @@ fn is_origin_of(origin: Option<&str>, page: &tauri::Url) -> bool {
 /// showing the app's own page.
 #[cfg(feature = "file-urls")]
 fn with_file_urls<R: Runtime>(app: &AppHandle<R>, label: &str, mut config: Value) -> Value {
-    if is_app_page(app, label) {
+    if !features::is_off("file-urls") && is_app_page(app, label) {
         if let (Some(map), Some(base)) = (config.as_object_mut(), file_urls::base()) {
             map.insert("fileUrls".into(), json!(base));
         }
@@ -1709,6 +1710,7 @@ pub struct Builder {
     protocols: Vec<String>,
     default_capabilities: bool,
     trusted_origins: Vec<Value>,
+    without: Vec<String>,
 }
 
 impl Default for Builder {
@@ -1717,6 +1719,7 @@ impl Default for Builder {
             protocols: Vec::new(),
             default_capabilities: true,
             trusted_origins: Vec::new(),
+            without: Vec::new(),
         }
     }
 }
@@ -1776,6 +1779,24 @@ impl Builder {
         self
     }
 
+    /// Turn off compiled-in features among [`RUN_TIME_FEATURES`], for a program that does not
+    /// know the app it runs when it is built. An app of its own leaves them out in Cargo.toml.
+    pub fn without<I, S>(mut self, features: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for feature in features {
+            let feature = feature.as_ref();
+            assert!(
+                RUN_TIME_FEATURES.contains(&feature),
+                "tauri-plugin-electron: `{feature}` cannot be turned off at run time, only in Cargo.toml"
+            );
+            self.without.push(feature.to_string());
+        }
+        self
+    }
+
     /// Register the plugin on an app builder, together with the official
     /// Tauri plugins of the enabled Cargo features (dialog, clipboard, ...,
     /// and opt-in ones such as `single-instance` and `updater`). Call it on
@@ -1789,7 +1810,11 @@ impl Builder {
     /// ```
     pub fn install<R: Runtime>(self, builder: tauri::Builder<R>) -> tauri::Builder<R> {
         #[cfg(all(desktop, feature = "single-instance"))]
-        let builder = builder.plugin(tauri_plugin_single_instance::init(on_second_instance));
+        let builder = if self.without.iter().any(|name| name == "single-instance") {
+            builder
+        } else {
+            builder.plugin(tauri_plugin_single_instance::init(on_second_instance))
+        };
         features::register(builder.plugin(self.build()))
     }
 
@@ -1798,6 +1823,7 @@ impl Builder {
     /// of tauri.conf.json (`trustedOrigins`).
     pub fn build<R: Runtime>(self) -> TauriPlugin<R, Value> {
         let default_capabilities = self.default_capabilities;
+        features::turn_off(self.without);
         let trusted = self.trusted_origins;
         let trusted_schemes = self.protocols.clone();
         let mut builder = PluginBuilder::<R, Value>::new("electron")

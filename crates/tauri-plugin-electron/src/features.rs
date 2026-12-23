@@ -6,10 +6,30 @@
 //! app, and [`capabilities`] grants them the way Electron does: the main
 //! process may use everything, renderers may only talk to it.
 
+use std::sync::OnceLock;
+
 use serde_json::{json, Value};
 use tauri::Runtime;
 
 use crate::MAIN_LABEL;
+
+/// Features that act by being there, without a call from the app: `single-instance` ends a
+/// second launch, `file-urls` lets pages read files. A program that has them for some of the
+/// apps it runs (`crates/tauri-electron-shell`) turns them off for others, with
+/// [`crate::Builder::without`].
+pub const RUN_TIME_FEATURES: &[&str] = &["single-instance", "file-urls"];
+
+static OFF: OnceLock<Vec<String>> = OnceLock::new();
+
+pub(crate) fn turn_off(features: Vec<String>) {
+    let _ = OFF.set(features);
+}
+
+/// Whether `feature`, one of [`RUN_TIME_FEATURES`] that is compiled in, was turned off.
+pub(crate) fn is_off(feature: &str) -> bool {
+    OFF.get()
+        .is_some_and(|off| off.iter().any(|name| name == feature))
+}
 
 /// The enabled features, reported to JavaScript (`process_info`) so that
 /// tauri-electron can explain what to enable when an API is unavailable.
@@ -47,6 +67,7 @@ pub fn enabled() -> Vec<&'static str> {
         "sqlite",
         "pty"
     );
+    list.retain(|name| !is_off(name));
     // Desktop-only plugins are not built on mobile.
     if !cfg!(desktop) {
         list.retain(|name| {

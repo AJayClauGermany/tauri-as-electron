@@ -1,0 +1,6 @@
+{
+  "name": "shell-smoke",
+  "productName": "Shell Smoke",
+  "version": "3.2.1",
+  "main": "main.js"
+}
