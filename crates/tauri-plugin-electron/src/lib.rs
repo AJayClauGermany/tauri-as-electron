@@ -362,6 +362,14 @@ fn handle_bridge<R: Runtime>(
     let path = percent_decode(request.uri().path().trim_start_matches('/'));
     let path = path.trim_start_matches('/');
 
+    // The message-box window's page is served by this very scheme (its requests
+    // carry no Origin header) and is checked by window and box id instead.
+    if !path.starts_with("message-box/") {
+        if let Some(refusal) = bridge_refusal(&app, &label, &request) {
+            return respond_json(responder, 403, &refusal);
+        }
+    }
+
     match path {
         // webPreferences.additionalArguments & co, read by the renderer
         // bootstrap before the preload script runs.
@@ -376,7 +384,7 @@ fn handle_bridge<R: Runtime>(
             // Only for the app's own pages and trusted origins (not a page
             // the window navigated to elsewhere).
             #[cfg(feature = "file-urls")]
-            let config = with_file_urls(&app, &label, &request, config);
+            let config = with_file_urls(&app, &label, config);
             match trusted_origins::page_config(&app, &label, config) {
                 Some(config) => respond_json(responder, 200, &config),
                 None => respond(responder, 403, "text/plain", Vec::new()),
@@ -390,15 +398,6 @@ fn handle_bridge<R: Runtime>(
                     400,
                     "text/plain",
                     b"sendSync from the main process".to_vec(),
-                );
-                return;
-            }
-            if !trusted_origins::ipc_allowed(&app, &label) {
-                respond(
-                    responder,
-                    403,
-                    "text/plain",
-                    b"the page is neither the app's own nor on a trusted origin".to_vec(),
                 );
                 return;
             }
@@ -724,28 +723,47 @@ fn is_app_page<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
             .is_some_and(|dev| dev.origin() == url.origin())
 }
 
-/// Adds where `file://` URLs are served (`file_urls.rs`) to the configuration of a window
-/// showing the app's own page, when that page asks: not a frame of another origin in it.
-#[cfg(feature = "file-urls")]
-fn with_file_urls<R: Runtime>(
+/// Why the bridge does not answer this request, if it does not. The webview tells us which
+/// window asks, not which document in it: an `<iframe>` of another site would be taken for
+/// the page around it, with that page's IPC and Node built-ins. The Origin header does tell
+/// (the webview sets it, scripts cannot), so it has to be the page's own. A request without
+/// one (`<img src>`, a navigation) could not read the answer but would act all the same.
+/// And the page has to be the app's or on a trusted origin.
+fn bridge_refusal<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
     request: &Request<Vec<u8>>,
-    mut config: Value,
-) -> Value {
+) -> Option<Value> {
     let origin = request
         .headers()
         .get(header::ORIGIN)
         .and_then(|origin| origin.to_str().ok());
-    // Url::origin() is opaque for custom schemes such as `tauri:`.
-    let page = views::find(app, label)
-        .and_then(|w| w.url().ok())
-        .map(|url| {
-            let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
-            let host = url.host_str().unwrap_or_default();
-            format!("{}://{host}{port}", url.scheme())
-        });
-    if origin.is_some() && origin == page.as_deref() && is_app_page(app, label) {
+    let page = views::find(app, label).and_then(|w| w.url().ok());
+    let message = if !page.is_some_and(|page| is_origin_of(origin, &page)) {
+        "only the window's own page may use this, not frames of other origins in it"
+    } else if !trusted_origins::ipc_allowed(app, label) {
+        "the page is neither the app's own nor on a trusted origin"
+    } else {
+        return None;
+    };
+    Some(json!({ "code": "ERR_ACCESS_DENIED", "message": message }))
+}
+
+/// Whether `origin`, an Origin header, is that of `page`. Not `Url::origin()`, which is
+/// opaque for custom schemes such as `tauri:`.
+fn is_origin_of(origin: Option<&str>, page: &tauri::Url) -> bool {
+    let Some(host) = page.host_str() else {
+        return false; // about:blank, data:
+    };
+    let port = page.port().map(|p| format!(":{p}")).unwrap_or_default();
+    origin.is_some_and(|o| o.eq_ignore_ascii_case(&format!("{}://{host}{port}", page.scheme())))
+}
+
+/// Adds where `file://` URLs are served (`file_urls.rs`) to the configuration of a window
+/// showing the app's own page.
+#[cfg(feature = "file-urls")]
+fn with_file_urls<R: Runtime>(app: &AppHandle<R>, label: &str, mut config: Value) -> Value {
+    if is_app_page(app, label) {
         if let (Some(map), Some(base)) = (config.as_object_mut(), file_urls::base()) {
             map.insert("fileUrls".into(), json!(base));
         }
@@ -2015,6 +2033,29 @@ pub fn init<R: Runtime>() -> TauriPlugin<R, Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_origin_of_the_page_itself_counts() {
+        let is = |origin: Option<&str>, page: &str| {
+            super::is_origin_of(origin, &tauri::Url::parse(page).unwrap())
+        };
+        assert!(is(
+            Some("tauri://localhost"),
+            "tauri://localhost/index.html"
+        ));
+        assert!(is(Some("app://Bundle"), "app://bundle/index.html?a#b"));
+        assert!(is(Some("app://."), "app://./index.html"));
+        assert!(is(Some("http://localhost:1420"), "http://localhost:1420/a"));
+        assert!(is(Some("https://example.com"), "https://example.com:443/"));
+        // A frame of another site, another port, a sandboxed frame, no header at all.
+        assert!(!is(Some("https://evil.example"), "tauri://localhost/"));
+        assert!(!is(Some("http://localhost:1421"), "http://localhost:1420/"));
+        assert!(!is(Some("http://localhost"), "http://localhost:1420/"));
+        assert!(!is(Some("null"), "tauri://localhost/"));
+        assert!(!is(None, "tauri://localhost/"));
+        assert!(!is(Some("null"), "about:blank"));
+        assert!(!is(Some(""), "data:text/html,x"));
+    }
+
     #[test]
     fn inspect_mode_from_arguments_and_environment() {
         let args = |list: &[&str]| -> Vec<String> {

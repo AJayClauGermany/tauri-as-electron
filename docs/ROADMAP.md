@@ -586,9 +586,10 @@ wave is about starting apps, not about API coverage.
   features on, downloaded by the command, removes the largest hurdle to trying it. Effort M.
 - [ ] **F7. Development servers.** `tauri-electron .` has no hot reload, and apps that
   pick their dev server by `!app.isPackaged` need `--packaged`. Effort M.
-- [ ] **F8. Requests from other origins' frames.** A cross-origin `<iframe>` in an app page
-  can read the window's configuration (for nodeIntegration windows, also the
-  environment) over the bridge. Check the request's origin. Effort S.
+- [x] **F8. Requests from other origins' frames.** The synchronous bridge took an
+  `<iframe>` of another site for the page around it: its configuration, `sendSync`, and in
+  nodeIntegration windows `fs` and `child_process`.
+  *Done: the request's `Origin` has to be the page's own, for every bridge route.*
 - [ ] **F9. The six apps in CI**, at pinned commits: start each, compare a screenshot
   or a line of output. Effort M.
 - [ ] **F10. More native addons**, by how many of the surveyed apps ship them

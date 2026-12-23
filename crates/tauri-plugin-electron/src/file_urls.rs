@@ -335,25 +335,49 @@ mod tests {
         let url = format!("{}/a%20b.mp4", dir.display());
 
         let (head, body) = get(&format!("GET /TOKEN{url} HTTP/1.1\r\nHost: HOST\r\n\r\n"));
-        assert!(head.starts_with("HTTP/1.1 200") && head.contains("video/mp4"), "{head}");
+        assert!(
+            head.starts_with("HTTP/1.1 200") && head.contains("video/mp4"),
+            "{head}"
+        );
         assert_eq!(body, b"0123456789");
         let (head, body) = get(&format!(
             "GET /TOKEN{url} HTTP/1.1\r\nHost: HOST\r\nRange: bytes=2-4\r\n\r\n"
         ));
-        assert!(head.starts_with("HTTP/1.1 206") && head.contains("bytes 2-4/10"), "{head}");
+        assert!(
+            head.starts_with("HTTP/1.1 206") && head.contains("bytes 2-4/10"),
+            "{head}"
+        );
         assert_eq!(body, b"234");
 
         let wrong = "0".repeat(32);
         for (request, status) in [
-            (format!("GET /{wrong}{url} HTTP/1.1\r\nHost: HOST\r\n\r\n"), "403"),
-            (format!("GET /TOKEN{url} HTTP/1.1\r\nHost: evil.example\r\n\r\n"), "403"),
+            (
+                format!("GET /{wrong}{url} HTTP/1.1\r\nHost: HOST\r\n\r\n"),
+                "403",
+            ),
+            (
+                format!("GET /TOKEN{url} HTTP/1.1\r\nHost: evil.example\r\n\r\n"),
+                "403",
+            ),
             (format!("GET /TOKEN{url} HTTP/1.1\r\n\r\n"), "403"),
-            (format!("POST /TOKEN{url} HTTP/1.1\r\nHost: HOST\r\n\r\n"), "405"),
-            (format!("GET /TOKEN{} HTTP/1.1\r\nHost: HOST\r\n\r\n", dir.display()), "404"),
-            (format!("GET /TOKEN{url} HTTP/1.1\r\nHost: HOST\r\nRange: bytes=10-\r\n\r\n"), "416"),
+            (
+                format!("POST /TOKEN{url} HTTP/1.1\r\nHost: HOST\r\n\r\n"),
+                "405",
+            ),
+            (
+                format!("GET /TOKEN{} HTTP/1.1\r\nHost: HOST\r\n\r\n", dir.display()),
+                "404",
+            ),
+            (
+                format!("GET /TOKEN{url} HTTP/1.1\r\nHost: HOST\r\nRange: bytes=10-\r\n\r\n"),
+                "416",
+            ),
         ] {
             let (head, body) = get(&request);
-            assert!(head.starts_with(&format!("HTTP/1.1 {status}")), "{request}: {head}");
+            assert!(
+                head.starts_with(&format!("HTTP/1.1 {status}")),
+                "{request}: {head}"
+            );
             assert!(body.is_empty());
         }
         std::fs::remove_dir_all(&dir).unwrap();
