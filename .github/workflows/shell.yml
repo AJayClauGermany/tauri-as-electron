@@ -37,7 +37,9 @@ jobs:
         run: |
           release="shell-$(node packages/tauri-electron/bundler/shell.mjs hash)"
           echo "release=$release" >> "$GITHUB_OUTPUT"
-          if gh release view "$release" > /dev/null 2>&1; then echo "published=true" >> "$GITHUB_OUTPUT"; fi
+          # One file per platform of `build`: a release that lacks some (no runner was free) is completed.
+          files=$(gh release view "$release" --json assets --jq '.assets | length' 2> /dev/null || echo 0)
+          if [ "$files" -ge 5 ]; then echo "published=true" >> "$GITHUB_OUTPUT"; fi
 
   build:
     needs: version
@@ -103,5 +105,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE: ${{ needs.version.outputs.release }}
         run: |
+          if gh release view "$RELEASE" > /dev/null 2>&1; then
+            gh release upload "$RELEASE" out/* --clobber
+            exit
+          fi
           gh release create "$RELEASE" out/* --prerelease --target "$GITHUB_SHA" --title "Prebuilt shell ${RELEASE#shell-}" \
             --notes 'Downloaded by `tauri-electron .` when it runs an app, so that nothing has to be compiled. Not something to install by hand.'
