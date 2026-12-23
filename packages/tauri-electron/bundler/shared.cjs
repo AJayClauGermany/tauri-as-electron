@@ -19,7 +19,7 @@ const NODE_BUILTINS = [
 /** Node built-ins tauri-electron implements (aliased, like `electron` itself). */
 const NODE_SHIMS = {
   path: 'tauri-electron/path',
-  'path/posix': 'tauri-electron/path',
+  'path/posix': 'tauri-electron/path/posix',
   'path/win32': 'tauri-electron/path/win32',
   process: 'tauri-electron/process',
   events: 'tauri-electron/events',

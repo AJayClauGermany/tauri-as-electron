@@ -22,6 +22,7 @@
     "./require": "./src/require.js",
     "./events": "./src/events.js",
     "./url": "./src/url.js",
+    "./path/posix": "./src/node/path-posix.js",
     "./path/win32": "./src/node/path-win32.js",
     "./buffer": "./src/node/buffer.js",
     "./fs": "./src/node/fs.js",

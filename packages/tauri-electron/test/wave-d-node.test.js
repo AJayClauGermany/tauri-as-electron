@@ -904,7 +904,7 @@ describe('events, url, path, stream, assert and the other fillers', () => {
     for (const [file, pattern] of [['C:\\a\\b.js', 'C:\\a\\*.js'], ['C:\\a\\b.js', 'C:/a/*.js'], ['a\\b\\c', '**/c'], ['a\\b', 'a/c']]) {
       expect(path.win32.matchesGlob(file, pattern), file).toBe(nodePath.win32.matchesGlob(file, pattern))
     }
-    expect(path.posix.matchesGlob).toBe(path.matchesGlob)
+    expect(path.posix.matchesGlob('a/b.js', 'a/*.js')).toBe(true)
     expect(() => path.matchesGlob(1, '*')).toThrow(expect.objectContaining({ code: 'ERR_INVALID_ARG_TYPE' }))
     expect(() => path.matchesGlob('a')).toThrow(TypeError)
     expect(() => path.win32.matchesGlob('a', 1)).toThrow(TypeError)

@@ -213,7 +213,8 @@ export function requireShim(id) {
   if (Object.hasOwn(NATIVE_MODULES, name)) return NATIVE_MODULES[name]
   const bare = name.replace(/^node:/, '')
   if (registered.has(bare)) return registered.get(bare)
-  if (bare === 'path' || bare === 'path/posix') return nodePath
+  if (bare === 'path') return nodePath
+  if (bare === 'path/posix') return nodePath.posix
   if (bare === 'path/win32') return nodePath.win32
   if (bare === 'process') return processShim
   if (bare === 'events') return nodeEvents.default

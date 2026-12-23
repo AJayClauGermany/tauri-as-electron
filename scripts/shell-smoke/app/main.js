@@ -16,7 +16,8 @@ app.whenReady().then(async () => {
   report.file = fs.readFileSync(file, 'utf8')
   fs.rmSync(path.dirname(file), { recursive: true })
   protocol.handle('smoke', (request) => {
-    report.asked = request.url
+    // Not what the webview asks for by itself (/favicon.ico).
+    report.asked ??= request.url
     return new Response('<!doctype html><title>own scheme</title><script>window.smoke.report(location.protocol)</script>', { headers: { 'content-type': 'text/html' } })
   })
   ipcMain.on('sync', (event) => (event.returnValue = 'sync'))

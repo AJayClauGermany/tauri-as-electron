@@ -23,6 +23,7 @@
     "./require": "./packages/tauri-electron/src/require.js",
     "./events": "./packages/tauri-electron/src/events.js",
     "./url": "./packages/tauri-electron/src/url.js",
+    "./path/posix": "./packages/tauri-electron/src/node/path-posix.js",
     "./path/win32": "./packages/tauri-electron/src/node/path-win32.js",
     "./buffer": "./packages/tauri-electron/src/node/buffer.js",
     "./fs": "./packages/tauri-electron/src/node/fs.js",
